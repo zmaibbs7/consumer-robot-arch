@@ -1,0 +1,19 @@
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# Build artifacts
+build/
+out/
+cmake-build-*/
+install/
+log/
+
+# Replay & flight recorder dumps
+*.mcap
+*.wal
+*.bag
+core
+core.*
