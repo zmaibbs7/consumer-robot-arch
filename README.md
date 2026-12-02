@@ -77,7 +77,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     D1["1. 总纲大纲\nREADME.md\n建立全局视角：目标、SoC 分层\n与 MCU/HWA/中台边界定位"]
-    D2["2. 行业深度调研报告\ndoc/middle-platform-architecture-report.md\n回答 Why：工业界四大流派、\nHWA/中台反模式教训与选型论证"]
+    D2["2. 行业深度调研报告\ndoc/middle-platform-architecture-report.md\n回答 Why：用三个维度看懂业界架构、\n常见误区、反模式与选型论证"]
     D3["3. 架构设计与工程规范\ndoc/middle-platform-design-spec.md\n回答 What & How：中台架构设计、\n轻量 HWA 规范、重点职能流程与验收红线"]
 
     D1 -->|"理解整机坐标系"| D2
@@ -89,5 +89,5 @@ flowchart LR
 | 顺序 | 文档名称与路径 | 核心定位 | 建议阅读重点 |
 | :---: | :--- | :--- | :--- |
 | **1** | **[总纲大纲（本文档）](README.md)** | **全局坐标系** | 快速建立对项目目标、SoC 三层基座 + 双应用块分层模型、MCU 串口/USB 交互关系及文档链路的整体认知 |
-| **2** | **[端侧整机中台深度调研报告](doc/middle-platform-architecture-report.md)** | **行业视野与选型论证（Why）** | 理解第一性评判标尺、消费级机器人四大主流中台架构流派优劣、现实工程中必须规避的四大反模式（含缺失 HWA 与优先级反转陷阱），以及未来前沿演进方向 |
-| **3** | **[端侧整机中台架构设计与工程规范](doc/middle-platform-design-spec.md)** | **核心施工蓝图（What & How）** | 深入掌握中台五层六边形内核、快慢双通道零锁并发、单一写者黑板、跨品类 HFSM + 轻量无状态 BT、正交安全护栏、**HWA 轻量架构规范与基础接口参考**、**五大重点职能动态运转流程**、三级仿真回放与 CI 六大验收红线 |
+| **2** | **[端侧整机中台深度调研报告](doc/middle-platform-architecture-report.md)** | **行业视野与选型论证（Why）** | 理解第一性评判标尺、用进程组织 / 线程纪律 / 业务写法三个维度看懂业界中台架构及常见误区、现实工程中必须规避的四大反模式（含缺失 HWA 与优先级反转陷阱），以及未来前沿演进方向 |
+| **3** | **[端侧整机中台架构设计与工程规范](doc/middle-platform-design-spec.md)** | **核心施工蓝图（What & How）** | （开篇附大白话导读）深入掌握中台五层六边形内核、快慢双通道零锁并发、单一写者黑板、跨品类 HFSM + 轻量无状态 BT、正交安全护栏、**HWA 轻量架构规范与基础接口参考**、**五大重点职能动态运转流程**、三级仿真回放与 CI 六大验收红线 |
