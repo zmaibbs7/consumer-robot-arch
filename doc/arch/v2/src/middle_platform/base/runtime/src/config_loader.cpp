@@ -11,20 +11,6 @@
 namespace cbot::base {
 namespace {
 
-std::string Trim(const std::string& s) {
-  const auto start = s.find_first_not_of(" \t\r\n");
-  if (start == std::string::npos) {
-    return "";
-  }
-  const auto end = s.find_last_not_of(" \t\r\n");
-  return s.substr(start, end - start + 1);
-}
-
-std::string StripComment(const std::string& s) {
-  const auto pos = s.find('#');
-  return (pos == std::string::npos) ? s : s.substr(0, pos);
-}
-
 std::string DirName(const std::string& path) {
   const auto slash = path.find_last_of("/\\");
   return (slash == std::string::npos) ? "." : path.substr(0, slash);
@@ -58,6 +44,21 @@ void ApplyProductField(const std::string& key, const std::string& val, ProductCo
   }
 }
 
+#if !defined(CBOT_HAS_YAML_CPP)
+std::string Trim(const std::string& s) {
+  const auto start = s.find_first_not_of(" \t\r\n");
+  if (start == std::string::npos) {
+    return "";
+  }
+  const auto end = s.find_last_not_of(" \t\r\n");
+  return s.substr(start, end - start + 1);
+}
+
+std::string StripComment(const std::string& s) {
+  const auto pos = s.find('#');
+  return (pos == std::string::npos) ? s : s.substr(0, pos);
+}
+
 Result<std::unordered_map<std::string, std::string>> ReadFlatKeyValues(const std::string& path) {
   std::ifstream ifs(path);
   if (!ifs.is_open()) {
@@ -82,6 +83,7 @@ Result<std::unordered_map<std::string, std::string>> ReadFlatKeyValues(const std
   }
   return Result<std::unordered_map<std::string, std::string>>::Ok(std::move(kv));
 }
+#endif
 
 }  // namespace
 

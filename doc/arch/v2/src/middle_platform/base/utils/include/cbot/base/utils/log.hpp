@@ -4,6 +4,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #if defined(CBOT_HAS_SPDLOG)
 #include <spdlog/async.h>

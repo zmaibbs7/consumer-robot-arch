@@ -3,13 +3,17 @@
 <package format="3">
   <name>hwa</name>
   <version>0.2.0</version>
-  <description>Minimal cross-SKU Hardware Abstraction service V2 compilable skeleton (C++17 / ROS 2).</description>
-  <maintainer email="arch@consumer-robot.local">robot-arch</maintainer>
+  <description>Minimal cross-SKU Hardware Abstraction service V2 compilable skeleton (C++17 / ROS 2 Humble).</description>
+  <maintainer email="develop@example.com">develop</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+
   <depend>rclcpp</depend>
+  <depend>geometry_msgs</depend>
   <depend>cbot_msgs</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

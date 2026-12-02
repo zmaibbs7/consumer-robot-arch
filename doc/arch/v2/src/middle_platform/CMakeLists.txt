@@ -1,25 +1,21 @@
 cmake_minimum_required(VERSION 3.16)
 project(middle_platform LANGUAGES CXX)
 
-option(ENABLE_ROS2 "Build with ROS 2 (rclcpp / cbot_msgs)" OFF)
-option(BUILD_TESTING "Build unit and smoke tests" ON)
-
-if (NOT COMMAND cbot_apply_compiler_options)
-  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
-  include(compiler_options)
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
 endif()
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
+find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(cbot_msgs REQUIRED)
 find_package(Threads REQUIRED)
-find_package(spdlog QUIET)
-find_package(yaml-cpp QUIET)
+find_package(spdlog REQUIRED)
+find_package(yaml-cpp REQUIRED)
 find_package(nlohmann_json QUIET)
 find_package(cpr QUIET)
-
-if (ENABLE_ROS2)
-  find_package(ament_cmake REQUIRED)
-  find_package(rclcpp REQUIRED)
-  find_package(cbot_msgs REQUIRED)
-endif()
 
 # ---------------------------------------------------------------------------
 # 1. base_utils: pure C++17 utilities (NO network, NO thread pool, NO rclcpp)
@@ -31,14 +27,12 @@ target_include_directories(cbot_base_utils PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/base/utils/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/base/third_party"
 )
-cbot_apply_compiler_options(cbot_base_utils)
-if (spdlog_FOUND)
-  target_link_libraries(cbot_base_utils PUBLIC spdlog::spdlog)
-  target_compile_definitions(cbot_base_utils PUBLIC CBOT_HAS_SPDLOG=1)
-endif()
+target_compile_options(cbot_base_utils PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(cbot_base_utils PUBLIC spdlog::spdlog)
+target_compile_definitions(cbot_base_utils PUBLIC CBOT_HAS_SPDLOG=1)
 
 # ---------------------------------------------------------------------------
-# 2. base_runtime: I/O, ThreadPool+DoneQueue, YAML/JSON, HTTP(cpr)
+# 2. base_runtime: ThreadPool+DoneQueue, YAML (yaml-cpp), JSON, HTTP(cpr)
 # ---------------------------------------------------------------------------
 add_library(cbot_base_runtime STATIC
   base/runtime/src/thread_pool.cpp
@@ -47,20 +41,18 @@ add_library(cbot_base_runtime STATIC
 target_include_directories(cbot_base_runtime PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/base/runtime/include"
 )
+target_compile_options(cbot_base_runtime PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(cbot_base_runtime PUBLIC
   cbot_base_utils
+  yaml-cpp
   Threads::Threads
 )
-cbot_apply_compiler_options(cbot_base_runtime)
-if (yaml-cpp_FOUND)
-  target_link_libraries(cbot_base_runtime PUBLIC yaml-cpp)
-  target_compile_definitions(cbot_base_runtime PUBLIC CBOT_HAS_YAML_CPP=1)
-endif()
-if (nlohmann_json_FOUND)
+target_compile_definitions(cbot_base_runtime PUBLIC CBOT_HAS_YAML_CPP=1)
+if(nlohmann_json_FOUND)
   target_link_libraries(cbot_base_runtime PUBLIC nlohmann_json::nlohmann_json)
   target_compile_definitions(cbot_base_runtime PUBLIC CBOT_HAS_NLOHMANN_JSON=1)
 endif()
-if (cpr_FOUND)
+if(cpr_FOUND)
   target_link_libraries(cbot_base_runtime PUBLIC cpr::cpr)
   target_compile_definitions(cbot_base_runtime PUBLIC CBOT_HAS_CPR=1)
 endif()
@@ -75,8 +67,8 @@ add_library(cbot_core STATIC
 target_include_directories(cbot_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/core/include"
 )
+target_compile_options(cbot_core PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(cbot_core PUBLIC cbot_base_utils)
-cbot_apply_compiler_options(cbot_core)
 
 # ---------------------------------------------------------------------------
 # 4. modules / adapters / biz / services
@@ -90,8 +82,8 @@ add_library(cbot_modules STATIC
   src/modules/sensors/rain/rain_module.cpp
 )
 target_include_directories(cbot_modules PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(cbot_modules PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(cbot_modules PUBLIC cbot_core)
-cbot_apply_compiler_options(cbot_modules)
 
 add_library(cbot_adapters STATIC
   src/adapters/hwa/hwa_adapter.cpp
@@ -103,8 +95,9 @@ add_library(cbot_adapters STATIC
   src/adapters/sim/sim_adapter.cpp
 )
 target_include_directories(cbot_adapters PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(cbot_adapters PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(cbot_adapters PUBLIC cbot_core cbot_base_runtime)
-cbot_apply_compiler_options(cbot_adapters)
+ament_target_dependencies(cbot_adapters PUBLIC rclcpp cbot_msgs)
 
 add_library(cbot_biz STATIC
   src/biz/states/top_states.cpp
@@ -113,8 +106,8 @@ add_library(cbot_biz STATIC
   src/biz/mower/anti_theft.cpp
 )
 target_include_directories(cbot_biz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(cbot_biz PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(cbot_biz PUBLIC cbot_core cbot_modules)
-cbot_apply_compiler_options(cbot_biz)
 
 add_library(cbot_services STATIC
   src/services/connectivity/connectivity_service.cpp
@@ -123,16 +116,15 @@ add_library(cbot_services STATIC
   src/services/cloud_sync/cloud_sync_service.cpp
 )
 target_include_directories(cbot_services PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(cbot_services PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(cbot_services PUBLIC cbot_core cbot_base_runtime)
-cbot_apply_compiler_options(cbot_services)
 
 # ---------------------------------------------------------------------------
 # 5. Executable: middle_platform_node
 # ---------------------------------------------------------------------------
-add_executable(middle_platform_node
-  src/app/main.cpp
-)
-target_link_libraries(middle_platform_node PRIVATE
+add_executable(middle_platform_node src/app/main.cpp)
+target_compile_options(middle_platform_node PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(middle_platform_node
   cbot_core
   cbot_modules
   cbot_adapters
@@ -140,32 +132,36 @@ target_link_libraries(middle_platform_node PRIVATE
   cbot_services
   cbot_base_runtime
 )
-cbot_apply_compiler_options(middle_platform_node)
+ament_target_dependencies(middle_platform_node rclcpp ament_index_cpp cbot_msgs)
 
-if (ENABLE_ROS2)
-  target_compile_definitions(cbot_adapters PUBLIC CBOT_ENABLE_ROS2=1)
-  target_compile_definitions(middle_platform_node PRIVATE CBOT_ENABLE_ROS2=1)
-  ament_target_dependencies(cbot_adapters rclcpp cbot_msgs)
-  ament_target_dependencies(middle_platform_node rclcpp cbot_msgs)
-  install(TARGETS middle_platform_node DESTINATION lib/${PROJECT_NAME})
-  install(DIRECTORY configs DESTINATION share/${PROJECT_NAME})
-endif()
+install(TARGETS middle_platform_node
+  DESTINATION lib/${PROJECT_NAME}
+)
+install(DIRECTORY configs
+  DESTINATION share/${PROJECT_NAME}
+)
 
 # ---------------------------------------------------------------------------
-# 6. Tests (pure cbot_core unit test + 20ms tick watchdog smoke test)
+# 6. ROS 2 GTest unit & smoke tests (colcon test)
 # ---------------------------------------------------------------------------
-if (BUILD_TESTING)
-  add_executable(test_core_engine tests/unit/test_core_engine.cpp)
-  target_link_libraries(test_core_engine PRIVATE cbot_core)
-  cbot_apply_compiler_options(test_core_engine)
-  add_test(NAME middle_platform.unit.core_engine COMMAND test_core_engine)
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
 
-  add_executable(test_tick_watchdog tests/smoke/test_tick_watchdog.cpp)
-  target_link_libraries(test_tick_watchdog PRIVATE cbot_core cbot_base_runtime cbot_services)
-  cbot_apply_compiler_options(test_tick_watchdog)
-  add_test(NAME middle_platform.smoke.tick_watchdog COMMAND test_tick_watchdog)
+  # Pure cbot_core unit test: links ONLY cbot_core (proves zero rclcpp / base_runtime coupling!)
+  ament_add_gtest(test_core_engine tests/unit/test_core_engine.cpp)
+  if(TARGET test_core_engine)
+    target_compile_options(test_core_engine PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(test_core_engine cbot_core)
+  endif()
+
+  ament_add_gtest(test_tick_watchdog tests/smoke/test_tick_watchdog.cpp)
+  if(TARGET test_tick_watchdog)
+    target_compile_options(test_tick_watchdog PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_tick_watchdog PRIVATE
+      CBOT_TEST_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/configs"
+    )
+    target_link_libraries(test_tick_watchdog cbot_core cbot_base_runtime cbot_services)
+  endif()
 endif()
 
-if (ENABLE_ROS2)
-  ament_package()
-endif()
+ament_package()
