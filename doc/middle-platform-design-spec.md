@@ -1,455 +1,832 @@
-# 消费级机器人端侧整机中台：架构设计蓝图与工程实现规范
+# 消费级机器人端侧整机中台：架构设计与工程实现规范
 
 > [!IMPORTANT]
-> **文档定位**：本文档是 `consumer-robot-arch` 项目的**核心架构宪章与工程实现蓝图（Design & Implementation Specification）**。若说《端侧整机中台架构深度调研报告》回答的是**“业界有哪些流派、为什么要这样选型（Why）”**，本文档则纯粹聚焦于**“我们的端侧中台理想模型是什么、具体工程架构与代码契约怎么落地（What & How）”**，直接指导后续源码目录组织、接口定义、并发实现、仿真装配与 CI 门禁验收。
+> **文档定位（What & How）**：本文档是 `consumer-robot-arch` 三文档体系中的**核心架构宪章与工程实现蓝图**，完整定义端侧业务中台的理论内核、内部五层架构、并发与状态契约、**HWA 轻量架构规范与基础接口参考**、**五大重点职能动态运转流程**、三级仿真回放体系及 CI 硬性验收标准。关于整机全局分层导览请参阅 [README.md](../README.md)，关于行业四大流派调研与选型论证请参阅 [端侧整机中台深度调研报告](middle-platform-architecture-report.md)。
 
 ---
 
-## 零、 架构边界契约与跨品类同源定位
+## 零、 整机架构坐标与跨品类同源定位
 
-### 0.1 整机软件栈中的严密隔离边界
+### 0.1 SoC 分层坐标与外部交互契约
 
-本项目聚焦且仅聚焦于 **L4 端侧整机中台层（On-board Middle-Platform）**。中台作为独立守护进程（`cbot_mid_daemon`）运行，与周围三层保持严格的物理与逻辑防火墙：
+端侧业务中台作为独立守护进程（`cbot_mid_daemon`）运行在 **SoC 应用软件层 · 软件块** 中，严格遵守如下跨层隔离边界：
 
-| 外部交互层级 | 核心职责（非中台范畴） | 与端侧中台层的边界契约 |
+| 交互对象（所属层级） | 职责范畴（非中台范畴） | 与端侧业务中台的边界契约 |
 | :--- | :--- | :--- |
-| **电控固件层（MCU）** | 轮毂/风机/刀盘/推进泵实时 PID、底层传感器高频采样、BMS、硬件级急停保护 | 通过 `IChassisPort` 桥接进程收发离散事件与抽象执行指令；中台不碰任何寄存器与控制环路 |
-| **系统软件层（System/BSP）** | Linux 裁剪与启动、设备树、Wi-Fi/4G/BLE 管理、ESP 协处理器驱动、MQTT/IoT 管道、OTA 刷写 | 负责传输链路与 OS 底层服务；**中台核心零 Socket、零网络协议栈、零硬件 SDK 依赖** |
-| **核心算法层（Algo）** | SLAM / RTK-VIO / 水下航位推算、AI 视觉/声呐感知、全局覆盖与局部避障规划（PnC） | **独立进程部署**；高频点云/图像/栅格地图走旁路共享内存（SHM）直传，中台仅编排其生命周期与任务目标 |
-| **端侧整机中台层（本项目核心）** | **多源事件归一化、全局唯一权威状态（SSOT）、混合决策编排、统一仲裁与安全护栏、确定性录制回放与三级 SIL 仿真** | 纯逻辑确定性调度中枢，向上屏蔽多端交互入口差异，向下屏蔽芯片、外设与算法实现差异 |
+| **SoC · 软件块 · HWA 层**（同块下层，独立进程） | 屏蔽跨机型 MCU 数据帧差异与板级外设差异，统一暴露标准化底盘、执行器、BMS、安规传感、按键/灯效及高频 IMU 数据 | 中台通过南向纯虚 Port 对接 HWA 标准抽象通道；中台核心**零串口/USB/寄存器/机型裸帧协议耦合**（详见第四章轻量规范） |
+| **SoC · 算法块**（同层并列，独立进程群） | SLAM / RTK-VIO / 水下航位推算、AI 视觉与声呐感知、全局与局部规划控制（PnC） | 独立进程隔离；图像/点云/高频 IMU/栅格地图在 HWA 与算法间走 **SHM 零拷贝旁路**直传，中台仅管控生命周期、任务目标与状态摘要 |
+| **SoC · 系统基座服务层**（下层平台底座） | MQTT / IoT 云端通信管道、BLE 通信服务、Wi-Fi/4G 网络管理守护进程、OTA 下载验签与分区刷写基座 | 负责传输链路与刷写执行；中台核心**零 Socket / 网络协议栈耦合**，仅处理归一后的业务指令、状态同步及 OTA 业务准入编排 |
+| **SoC · 通用驱动层 & Linux OS/BSP**（底层硬件底座） | 裁剪版 Linux 内核、设备树（DTS）、Wi-Fi/4G/BLE/UART/USB/相机/雷达基础驱动 | 提供实时调度（`SCHED_FIFO`）、`pidfd`、硬件看门狗与可靠文件系统支持；中台业务核心完全不直接调用驱动接口 |
+| **外部并行域 · MCU 电控芯片**（物理并行芯片） | 电机/风机/刀盘/水泵实时 PID、BMS 电池管理、底层传感器采样、**< 5ms 硬件级条件反射急停** | 通过 **UART 串口 / USB** 与 SoC 的 HWA 层交互；承担第一道硬实时执行与物理急停锁存，由中台负责全局状态收敛与解锁握手 |
 
 ### 0.2 跨品类同源复用机制
 
-同一套中台核心库（`libcbot_core`）无差别支撑**扫地机器人、无边界割草机器人、智能泳池机器人**三大品类及全档位衍生 SKU，底层并发、状态、黑板、回放与仿真机制 **100% 同源复用**，仅通过配置资产分化品类特征：
+同一套中台核心库（`libcbot_core`）无差别支撑**扫地机器人、无边界割草机器人、智能泳池机器人**三大品类及全档位衍生 SKU，底层内核、黑板、仲裁、安全护栏、回放与仿真机制 **100% 同源复用**，仅通过 `CapabilityProfile` 与行为树资产分化品类业务特征：
 
-* **扫地机器人配置包**：侧重高频用户实时交互打断（划区/指哪扫哪/吸力水量动态调整）、全能基站（集尘/热水洗布/补水排污/热风烘干）与外扩执行器（仿生机械臂、延边机械臂、底盘抬升）多步握手子树。
-* **割草机器人配置包**：侧重多草坪跨通道长程拓扑调度、定位等级平滑退化仲裁（RTK Fix → Float → VIO 短时盲走 → 原地驻留）及高等级人身安全硬件抢占（离地/倾翻/雨水/刀盘过流毫秒级停刀，满足 IEC 60335-2-107）。
-* **泳池机器人配置包**：侧重水下零人工干预的全闭环离线自治、三维多阶段自适应流转（入水自检 → 排气下潜 → 池底清扫 → 爬壁越障 → 水线刷洗 → 低电寻岸上浮停靠）与出水后离线快照批量结算。
+* **扫地机器人配置包**：侧重高频用户交互打断（划区/指哪扫哪/参数热调）、全能基站（集尘/热水洗布/补水排污/热风烘干）与外扩机构（机械臂、底盘抬升）多步握手，以及中途回洗/回充后的无损断点续扫。
+* **割草机器人配置包**：侧重多草坪跨通道拓扑调度、蓝牙遥控示教建边界（`Teleop` + Deadman 保护）、定位等级退化仲裁（RTK Fix → Float → VIO 短时盲走 → 原地驻留）及严苛安规停刀锁存（对齐 IEC 60335-2-107）。
+* **泳池机器人配置包**：侧重水下离线自治与三维阶段流转（入水自检 → 排气下潜 → 池底 → 爬壁 → 水线 → 靠壁待人工捞起 → 出水后干燥充电结算）；通过策略配置将“出水被提起”映射为正常捞起结束而非陆地离地急停，将“舱内进水”映射为不可自动复位的永久故障。
 
 ---
 
-## 一、 理想架构模型：从第一性原则出发的理论内核
+## 一、 第一性理想架构模型与核心理论契约
 
-在展开工程细节之前，我们先确立剥离一切具体语言、操作系统与通信工具后的**理想架构原型**。所有的工程实现，都是这一理想模型在嵌入式资源约束下的忠实投影。
+### 1.1 第一性原则本质公式
 
-### 1.1 第一性原则本质定义
-
-物理世界是连续、异步并发、充满随机抖动且不可逆的；而消费级机器人的整机行为必须是离散、有序、绝对安全且因果可完备重演的。因此，端侧中台的本质是一个运行在离散逻辑时间轴上的 **“受安全不变量约束的确定性状态转换自动机（Safety-Constrained Deterministic State Transducer）”**：
+剥离具体语言、中间件与硬件表象，端侧业务中台的本质是一个运行在离散逻辑时间轴上的**受安全不变量约束的确定性状态转换自动机（Safety-Constrained Deterministic State Transducer）**：
 
 $$\text{State}_{k},\; \text{RawIntents}_{k} = \mathcal{F}_{\text{pure}}\big(\text{State}_{k-1},\; \text{Fact}_{k},\; \text{Profile}\big)$$
 
-$$\text{SafeState}_{k},\; \text{SafeIntents}_{k} = \mathcal{G}_{\text{shield}}\big(\text{State}_{k},\; \text{RawIntents}_{k}\big)$$
+$$\text{SafeState}_{k},\; \text{SafeIntents}_{k},\; \text{Vetoes}_{k} = \mathcal{G}_{\text{shield}}\big(\text{State}_{k},\; \text{RawIntents}_{k},\; \text{Profile}\big)$$
+
+其中 $\text{Vetoes}_{k}$ 是安全护栏产生的**结构化否决审计记录**——当上层业务意图越界时，安全护栏不仅裁剪/覆写输出意图，还同步在 $\text{SafeState}_{k}$ 中闭合通知动作跟踪器与故障审计切片，彻底避免“命令已被拦截但策略树仍在盲等超时”的内部状态分裂。
 
 ### 1.2 支撑理想模型的五大架构公理
 
-1. **公理一（逻辑时间与全序因果）**：“时间流逝”只是名为 `TimeElapsed(Δτ)` 的普通输入事实。一切并发外部刺激进入内核前，必须坍缩为全局严格单调全序的不可变原子事实流（`AtomicFact`）。相同初始状态 + 相同事实流 = 100% 恒等演化轨迹。
-2. **公理二（纯演算内核与命令式外壳分离）**：整机仅存唯一权威世界状态（`WorldState`）。单步演化必须先在无锁、无 I/O 的纯函数内核中完整算出新状态与声明式意图集（`EffectIntent`），待新状态彻底收敛锁定后，再由外部命令式外壳统一异步投射副作用，从根源上消灭回调递归重入与状态脑裂。
-3. **公理三（仲裁、模态与策略三元分治）**：决策过程正交拆解为三层漏斗——**意图仲裁器**（解决“多源冲突听谁的”）、**宏观模态包络**（解决“当前处于什么互斥生存态”）、**声明式目标树**（解决“作业目标如何分步组合与断点续接”）。
-4. **公理四（安全不变量正交否决）**：物理安全与防呆规则（如离地禁转刀盘/滚刷、充电禁行走、童锁禁本地按键）不散落在业务分支中，而是作为包裹在决策出口处的独立正交投影层（`SafetyShield`），拥有对一切上层意图的一票否决与强制覆写权。
-5. **公理五（真机 / 仿真 / 回放边界同构）**：内核对运行环境完全无感——连接真实硬件端口即为**真机运行**，连接虚拟物理场与快进时钟即为**超倍速仿真**，连接历史检查点与事实账本即为**时光倒流排障**。
+1. **公理一（双轨时间与全序因果）**：单调逻辑时间 `TimeElapsed` 驱动一切内部计时与超时；墙上时间 `WallClockSync`（UTC + 时区/DST）同样作为显式不可变输入事实驱动本地预约与勿扰时段。一切外部并发刺激在跨入决策大脑唯一入口的瞬间，被坍缩为全局严格单调全序的原子事实流（`AtomicFact`）。
+2. **公理二（纯演算内核与命令式外壳分离）**：内核所有可变状态严格收敛进**唯一可序列化根状态（`KernelState`）**；单步演化先在无锁、无 I/O 的真空中算完新状态与声明式意图集，待新状态原子提交并按需写入检查点后，再由外部外壳统一非阻塞异步投射副作用，彻底消灭回调重入与端云脑裂。
+3. **公理三（仲裁、模态与策略三元正交分治）**：决策过程严格分层——**意图仲裁器**裁决“多源冲突听谁的”、**跨品类宏观 HFSM** 界定“互斥生存模态边界”、**轻量无状态行为树**负责“活跃任务如何分步组合、单拍抢占与断点续接”。
+4. **公理四（正交安全否决与硬件锁存协同）**：物理安全与防呆规则集中于出口正交层 `SafetyShield` 实施一票否决与审计回传，并与 MCU 端 `< 5ms` 硬件条件反射急停形成“硬件先停锁存 ↔ 中台收敛并显式解锁”的双重纵深防线。
+5. **公理五（真机 / 仿真 / 回放边界同构）**：中台核心对运行环境完全无感，零 `#ifdef SIM` 宏污染，仅靠外层端口装配切换真机运行、百倍速 2D 闭环仿真、3D 物理仿真与秒级历史故障回放。
 
-### 1.3 理想模型的纯架构伪代码契约
+### 1.3 理想模型纯架构伪代码契约
 
 ```text
 # --- 1. 不可变领域原语 ---
-type LogicalTime = Integer
-type SequenceId  = Integer
+type LogicalTimeUs = Integer                    # 严格单调逻辑微秒时间戳
+type SequenceId    = Integer                    # 全局严格单调因果序号
 
 union FactPayload =
-    | UserCommand(source, cmd, params)          # 北向人机指令（按键/App/语音/预约/产测）
-    | HardwareEvent(device, signal, value)      # 南向物理事实（悬崖/抬起/碰撞/电量/水位/雨水）
-    | AlgoDigest(module, status, metrics)       # 算法状态摘要（定位等级/到达目标/受阻脱困请求）
-    | TimeElapsed(now_us)                       # 逻辑时钟推进事实
+    | UserCommand(cmd_id, source, cmd, params)  # 北向人机指令（携带幂等 cmd_id）
+    | HardwareEvent(device, signal, value)      # 来自 HWA 的标准物理/安规/锁存事实
+    | AlgoDigest(module, action_id, status)     # 来自算法块的状态摘要与异步动作回执
+    | ProcessHealth(proc, state)                # Watchdog 进程退出 / 心跳健康事实
+    | TimeElapsed(now_us)                       # 单调逻辑时钟推进与定时器到期事实
+    | WallClockSync(utc_s, tz_offset_s, valid)  # 墙上时钟与时区校准事实（预约/DND/NTP）
 
-record AtomicFact(seq: SequenceId, time: LogicalTime, payload: FactPayload)
-record CapabilityProfile(category, traits, safety_rules, tree_registry)
-record WorldState(version, logical_now, slices, active_mode, task_ctx, bt_cursor)
+record AtomicFact(seq: SequenceId, time: LogicalTimeUs, payload: FactPayload)
+record CapabilityProfile(category, traits, safety_policy, tree_registry)
 
-union EffectIntent =
-    | DriveActuator(port, action)               # 驱动底盘/风机/刀盘/水泵/基站动作
-    | CommandAlgo(module, goal)                 # 启停建图/下发导航目标/切换避障模式
-    | PersistAtomic(key, snapshot)              # 请求原子落盘配置或任务断点
-    | PublishStateDigest(dirty_slices)          # 推送增量权威状态视图（UI/灯效/语音/云影子）
+# 单一聚合根状态：内核一切可变状态 100% 收敛于此，确保 Checkpoint 零遗漏恢复
+record KernelState(
+    last_seq_id: SequenceId,
+    logical_now: LogicalTimeUs,
+    blackboard_slices,                          # 分域单一写者权威黑板（含 ClockWallSlice）
+    hfsm_state,                                 # 顶层宏观状态机活跃状态栈
+    bt_runtime_state,                           # 无状态行为树的外置运行态游标/计数/截止时刻表
+    action_tracker_state,                       # 在途异步动作表（含 action_id/epoch 与状态）
+    timer_wheel_state,                          # 已注册待触发逻辑定时器表
+    arbitrator_queue,                           # 挂起/延后指令队列
+    ingestor_filter_state                       # 传感器去抖与边沿滤波状态
+)
 
-# --- 2. 纯函数式确定性内核（零锁、零系统调用、零副作用） ---
+# --- 2. 纯函数式确定性内核（零锁、零系统调用、零外部副作用） ---
 module IdealKernel:
-    pure fn step(prev: WorldState, fact: AtomicFact, profile: CapabilityProfile)
-        -> (WorldState, List<EffectIntent>):
+    pure fn step(prev: KernelState, fact: AtomicFact, profile: CapabilityProfile)
+        -> (KernelState, List<EffectIntent>):
 
-        s1 = WorldSlices.ingest(prev, fact)
-        directive = Arbitrator.resolve(s1, fact, profile)
-        (mode', mode_intents, ctx') = ModalHFSM.transit(s1.active_mode, s1.task_ctx, directive, s1)
+        s1 = FactIngestor.ingest(prev, fact)
+        (s2, directive, arb_intents) = Arbitrator.resolve(s1, fact, profile)
+        (s3, mode_intents)           = ModalHFSM.transit(s2, directive, profile)
+        (s4, bt_intents)             = GoalTree.tickIfEnabled(s3, profile)
 
-        if ModalHFSM.runsGoalTree(mode'):
-            (bt', bt_intents, ctx'') = GoalTree.tick(profile.tree_registry, s1.bt_cursor, ctx', s1)
-        else:
-            (bt', bt_intents, ctx'') = (GoalTree.idle(), [], ctx')
+        merged_intents = IntentMerger.coalesce(arb_intents, mode_intents, bt_intents)
 
-        candidate = s1 with { version: fact.seq, logical_now: fact.time,
-                              active_mode: mode', task_ctx: ctx'', bt_cursor: bt' }
-        raw_intents = concat(mode_intents, bt_intents)
+        # 正交安全护栏终审：裁剪/覆写越界意图，并将 VetoReport 同步回填至动作跟踪器与审计切片
+        (safe_state, safe_intents, vetoes) = SafetyShield.enforce(s4, merged_intents, profile)
+        final_state = safe_state with { last_seq_id: fact.seq, logical_now: fact.time }
+        final_intents = appendDirtyStateDigest(safe_intents, final_state)
 
-        # 正交安全护栏终审：任何违背安全公理的意图被无条件剥离并覆写为安全保护意图
-        return SafetyShield.project(candidate, raw_intents, profile.safety_rules)
+        return (final_state, final_intents)
 
-# --- 3. 命令式外壳（真机、超倍速仿真、离线回放共用唯一驱动循环） ---
+# --- 3. 命令式外壳（真机 / 仿真 / 回放共用唯一驱动循环） ---
 module ImperativeShell:
-    fn run(init_state: WorldState, profile: CapabilityProfile, ports: BoundaryPorts, wal: FlightWAL):
+    fn run(init_state: KernelState, profile: CapabilityProfile, ports: BoundaryPorts, wal: FlightWAL):
         state = init_state
-        seq   = state.version
+        seq   = state.last_seq_id
         loop:
-            (logical_t, payload) = ports.pollNextInputOrTimerTick()
+            # 优先排空实时快通道，再消费非实时慢通道与逻辑定时器
+            (logical_t, payload) = ports.pollNextPrioritizedInputOrTick()
             seq  = seq + 1
             fact = AtomicFact(seq, logical_t, payload)
 
+            # 1. 先记输入事实 WAL
             wal.appendFact(fact)
-            if wal.shouldCheckpoint(fact):
+
+            # 2. 纯内核单步推演并原子提交新状态 State_k
+            (next_state, safe_intents) = IdealKernel.step(state, fact, profile)
+            state = next_state
+
+            # 3. 状态提交后再按需写 Checkpoint：确保 Checkpoint(last_seq_id=k) 精确对应 State_k！
+            if wal.shouldCheckpoint(fact, state):
                 wal.appendCheckpoint(state)
 
-            (next_state, safe_intents) = IdealKernel.step(state, fact, profile)
-            state = next_state                      # 状态先行原子提交
-            ports.flushAsyncEffects(safe_intents)   # 状态收敛后统一冲刷外部副作用
+            # 4. 状态彻底收敛后，非阻塞异步投射外部副作用（绝不阻塞或重入内核）
+            ports.enqueueAsyncEffects(safe_intents)
 ```
 
 ---
 
-## 二、 工程实现总览：五层六边形架构与源码目录规划
+## 二、 端侧中台内部五层六边形架构与目录规划
 
-下面我们将第一章的理想模型落地为现代 C++（推荐 C++17/20）工程架构。
+### 2.1 中台内部五层单向依赖架构（快慢双通道 + 零锁确定性内核）
 
-### 2.1 中台内部五层严格单向依赖架构
-
-中台内部强制划分为**自外向内单向依赖、职责正交**的五个工程层，严禁跨层反向调用：
+为彻底根除“低优先级多线程解析 + 全链路重排”带来的**优先级反转与 P0 队头阻塞**，中台内部采用**快慢双通道隔离 + 大脑唯一入口统一定序**的五层六边形架构：
 
 ```mermaid
 flowchart TD
-    subgraph L1["Layer 1: 输入通道层 (ingress/)"]
-        R["非阻塞 Reactor (epoll/kqueue 封装) — 仅从 IPC/Pipe/FD 极速收包入环，零业务判断"]
+    subgraph L1["Layer 1: 快慢双通道非阻塞输入层 (ingress/)"]
+        FastIn["实时快通道 io_rt_fast (SCHED_FIFO 中高优)\n直收 HWA 标准硬件帧 / Watchdog pidfd / Algo 轻量摘要\n零复杂解析、直接入高优无锁 SPSC 环"]
+        SlowIn["非实时慢通道 io_north_slow (SCHED_OTHER)\n异步解析大体积 App / MQTT / Matter JSON 与配置报文\n解析完成后入普通有界队列"]
     end
 
-    subgraph L2["Layer 2: 并发无状态预处理层 (pipeline/)"]
-        P["有界环形缓冲池 + 无状态线程池 — 仅做 CRC 校验、反序列化与格式清洗；禁读写状态、禁调物理时钟"]
+    subgraph L2["Layer 2: 六边形协议适配与双轨时钟层 (ports/ & clock/)"]
+        Adp["北向/南向无状态翻译器 -> 强类型 FactPayload"]
+        Clk["IClockSource 单调逻辑钟 + DeterministicTimerWheel\n+ WallClockSync 墙上时间注入 (预约/DND/NTP)"]
     end
 
-    subgraph L3["Layer 3: 六边形适配与定序端口层 (ports/ & sequencer/)"]
-        InAdp["北向/南向协议翻译器 (App/语音/Matter/MCU/Algo -> 强类型 FactPayload)"]
-        Clk["抽象时钟接口 IClockSource + 确定性最小堆定时器轮 (DeterministicTimerWheel)"]
-        SeqB["定序归并屏障 ReorderBarrier — 消除多线程乱序，统一分配 seq_id 与 logical_time_us"]
+    subgraph L3["Layer 3: 大脑入口定序与时光账本切面 (sequencer/ & recorder/)"]
+        Seq["brain_strand 唯一入口定序器\n优先排空快通道 -> 消费慢通道与时钟节拍\n统一赋予单调 seq_id 与 logical_time_us"]
+        WAL["FlightRecorder 唯一黑匣子切面\n先录 Event WAL -> 单步提交后再周期录完整 KernelState Checkpoint"]
     end
 
-    subgraph L4["Layer 4: 零锁确定性决策大脑层 (brain/ - Single-Strand 唯一逻辑线程)"]
-        WAL["黑匣子切面 FlightRecorder (环形内存缓冲 + 异步落盘队列：MCAP/WAL 事件流 + 周期 Checkpoint)"]
-        BB["受控权威黑板 Blackboard (强类型分域 Slice + Single-Writer 令牌 + DirtyMask 增量追踪)"]
-        Arb["唯一指令优先级仲裁器 CommandArbitrator (6 级矩阵裁决：抢占 / 排队 / 拒绝)"]
-        HFSM["顶层宏观状态机 TopLevelHFSM (12 个互斥大模态 + 全局故障兜底)"]
-        BT["执行层行为树引擎 BehaviorTreeRunner (按 CapabilityProfile 装配子树 + 断点上下文托管)"]
-        Shield["硬编码安全护栏 SafetyShield (底层物理与防呆不变量终审过滤)"]
+    subgraph L4["Layer 4: 零锁确定性决策大脑层 (brain/ - Single-Strand 唯一最高优绑核线程)"]
+        KS["单一聚合根状态 KernelState\n(受控单一写者 Blackboard + HFSM + BtRuntimeState + ActionTracker + TimerWheel)"]
+        Arb["1. 唯一指令优先级仲裁器 CommandArbitrator (6 级矩阵 + 幂等 cmd_id)"]
+        HFSM["2. 跨品类泛化顶层 HFSM (宏观互斥模态 + 父状态异常兜底)"]
+        BT["3. 轻量无状态行为树引擎 BehaviorTreeRunner (CapabilityProfile 动态装配)"]
+        Shield["4. 正交安全护栏 SafetyShield (一票否决 + VetoReport 回填闭环)"]
     end
 
-    subgraph L5["Layer 5: 延迟执行与输出分发层 (executor/)"]
-        Flush["队列化延迟输出总线 DeferredOutputBus (单步收敛后统一冲刷，根除信号槽同步重入)"]
-        ActTrk["异步动作生命周期跟踪器 ActionTracker (监控南向 Running/Success/Failure/Timeout)"]
-        OutPorts["纯虚南向端口：IChassisPort | INavigationPort | IPerceptionPort | IBaseStationPort | IPersistencePort | INorthReportPort"]
+    subgraph L5["Layer 5: 延迟非阻塞输出分发层 (executor/)"]
+        Merge["IntentMerger 单拍冲突合并去重 + DeferredOutputBus 延迟冲刷"]
+        TxQ["有界无锁 TX 队列 (P0 停机保留专用槽位永不丢弃) -> io_tx_flusher 异步刷出"]
+        OutPorts["纯虚输出端口：IHwaChassisPort | INavigationPort | IPerceptionPort | IStationPort | IPersistencePort | INorthReportPort"]
     end
 
-    L1 --> L2 --> InAdp --> SeqB
-    Clk -->|"到期转化为 TimerTick"| SeqB
-    SeqB --> WAL --> BB --> Arb --> HFSM
+    FastIn --> Adp
+    SlowIn --> Adp
+    Adp --> Seq
+    Clk -->|"TimeElapsed / WallClockSync"| Seq
+    Seq --> WAL --> KS --> Arb --> HFSM
     HFSM <-->|"激活 / 单拍抢占挂起"| BT
-    BT <-->|"只读分域视图 / 产出意图"| BB
-    HFSM & BT --> Shield --> Flush --> ActTrk --> OutPorts
+    Arb & HFSM & BT --> Merge --> Shield
+    Shield -->|"VetoReport 回填闭环 + 提交状态"| KS
+    Shield -->|"安全意图集 + 脏状态摘要"| TxQ --> OutPorts
 ```
 
-### 2.2 标准源码目录结构规划（Repository Layout Blueprint）
-
-为了在物理文件层面强制保证**“核心纯逻辑零硬件依赖、零 `#ifdef SIM` 宏污染”**，项目源码按如下结构组织：
+### 2.2 标准源码目录规划（Repository Layout Blueprint）
 
 ```text
 consumer-robot-arch/
 ├── CMakeLists.txt
-├── doc/                                    # 架构调研报告、设计蓝图与子系统协议文档
-├── core/                                   # 【核心纯逻辑静态库 libcbot_core：零 OS 网络/串口/物理时钟调用！】
+├── README.md
+├── doc/                                    # 架构调研报告、设计蓝图与子系统规范文档
+├── hwa_spec/                               # 【轻量 HWA 接口契约定义：跨中台与 HWA 共享的稳定消息/接口头文件】
+│   └── include/cbot/hwa/
+│       ├── hwa_chassis_types.hpp           # 底盘控制意图、状态遥测、硬件安全锁存契约
+│       ├── hwa_power_system_types.hpp      # BMS 电池、电源控制、设备身份/MCU 版本/产测触发
+│       └── hwa_sensor_hmi_types.hpp        # 按键/安规传感/环境事件/灯效指示与算法高频旁路元数据
+├── core/                                   # 【中台核心纯逻辑静态库 libcbot_core：零 OS/网络/串口/物理时钟/堆分配】
 │   ├── include/cbot/core/
-│   │   ├── types/                          # AtomicFact, EventEnvelope, EffectIntent, ErrorCode 字典
+│   │   ├── types/                          # StaticVector, FixedString, EventEnvelope, EffectIntent, ErrorCode
 │   │   ├── profile/                        # CapabilityProfile 能力特征结构体与校验器
-│   │   ├── ports/                          # 六边形纯虚端口契约 (IClockSource, IChassisPort 等)
-│   │   ├── sequencer/                      # ReorderBarrier 定序屏障与 DeterministicTimerWheel
-│   │   ├── blackboard/                     # 分域强类型 Slice 定义、WriteToken 权限与快照序列化
-│   │   ├── brain/                          # CommandArbitrator, TopLevelHFSM, BehaviorTreeRunner, SafetyShield
-│   │   ├── executor/                       # DeferredOutputBus 延迟派发总线与 ActionTracker
+│   │   ├── ports/                          # 六边形纯虚端口契约 (IClockSource, IHwaChassisPort 等)
+│   │   ├── state/                          # KernelState 单一聚合根、分域 Slice、WriteToken 权限与序列化
+│   │   ├── timer/                          # DeterministicTimerWheel 逻辑时间轮与 WallClock 排程评估器
+│   │   ├── brain/                          # CommandArbitrator, TopLevelHFSM, StatelessBT, SafetyShield
+│   │   ├── executor/                       # IntentMerger, ActionTracker (action_id/epoch), DeferredOutputBus
 │   │   └── recorder/                       # FlightRecorder 内存环形黑匣子与 Checkpoint 编解码接口
-│   └── src/                                # libcbot_core 纯 C++ 实现（可在任意 Mac/Linux/ARM 秒级编译）
-├── runtime/                                # 【通用运行外壳层：线程编排、对象池、持久化与进程看门狗】
-│   ├── ingress_reactor/                    # 非阻塞 Reactor 与有界无锁 MPSC/SPSC 环形队列
-│   ├── stateless_pipeline/                 # 并发反序列化与 CRC/Schema 预处理工作池
-│   ├── persistence/                        # AtomicFileWriter (tmp -> fsync -> rename -> dir fsync)
-│   └── watchdog/                           # 算法子进程心跳监控、崩溃安全刹停与分级自愈拉起器
-├── adapters/                               # 【可插拔外部世界适配器：真机与仿真在此物理分家】
-│   ├── real/                               # 真机嵌入式适配器（对接 Unix Socket IPC、串口桥、单调硬件时钟）
-│   ├── sim_fast2d/                         # 二级 SIL：10x~100x 超倍速虚拟时钟 + 2D 几何/电量/基站模拟器
-│   ├── sim_3d_bridge/                      # 三级 SIL：Gazebo / Isaac Sim 同步时钟与仿真话题桥接器
-│   └── replay/                             # 一级 LogSim：历史黑匣子包事件回灌器与状态比对断言桩
-├── profiles/                               # 【多品类与多 SKU 声明式资产库（不改源码扩展新机型）】
-│   ├── vacuum_flagship_arm.yaml            # 旗舰扫地机（含上下水基站 + 机械臂）能力配置
-│   ├── mower_rtk_dual_blade.yaml           # 户外双刀盘 RTK 割草机能力配置
-│   ├── pool_cordless_sonar.yaml            # 无缆声呐泳池机能力配置
-│   └── behavior_trees/                     # 模块化可复用行为树 XML 子树库
+│   └── src/                                # libcbot_core 纯 C++17/20 实现（Mac/Linux/ARM 毫秒级编译）
+├── runtime/                                # 【通用运行外壳层：5 线程编排、对象池、A/B 原子落盘与双向看门狗】
+│   ├── ingress/                            # 快慢双通道 Reactor 与无锁 SPSC/MPSC 环形缓冲
+│   ├── tx_flusher/                         # 非阻塞有界 TX 冲刷线程与背压策略
+│   ├── persistence/                        # ABSlotAtomicWriter (A/B 双槽 Ping-Pong + gen_seq + CRC32)
+│   └── watchdog/                           # pidfd 瞬时崩溃感知、心跳监测、分级自愈与 /dev/watchdog 喂狗
+├── adapters/                               # 【可插拔外部世界适配器：真机与各级仿真在此物理分家】
+│   ├── real_hwa_ipc/                       # 真机适配器（对接 HWA 进程、算法 IPC、系统基座服务与硬件时钟）
+│   ├── sim_fast2d/                         # L2 仿真：10x~100x 快进虚拟钟 + 2D 运动学/电量/基站/故障注入桩
+│   ├── sim_3d_bridge/                      # L3 仿真：Gazebo / Isaac Sim 同步时钟与仿真话题桥接
+│   └── replay/                             # L1 回放：.mcap 黑匣子事件回灌器与 Checkpoint 等价性断言桩
+├── profiles/                               # 【跨品类多 SKU 声明式配置资产（零源码改动扩展衍生机型）】
+│   ├── vacuum_flagship_arm.yaml
+│   ├── mower_rtk_dual_blade.yaml
+│   ├── pool_cordless_sonar.yaml
+│   └── behavior_trees/                     # 声明式行为树拓扑配置文件
 ├── apps/
-│   ├── cbot_mid_daemon/                    # 真机整机中台守护进程入口 main
+│   ├── cbot_mid_daemon/                    # 真机端侧中台守护进程入口
 │   ├── cbot_fast_sil_runner/               # CI 超倍速闭环回归测试运行器
-│   └── cbot_replay_cli/                    # 现场故障包 3 秒 Checkpoint 恢复与单步排障命令行工具
+│   └── cbot_replay_cli/                    # 现场故障包 3 秒 Checkpoint 恢复与单步排障工具
 └── tests/
-    ├── unit/                               # 内核纯函数单元测试（零 Mock 负担，直接喂 Fact 断言 Intent）
-    ├── scenarios_24h/                      # 等效 24 小时极端复合异常场景集（5 分钟内跑完）
-    └── chaos_powerloss/                    # 随机断电 500 次与子进程强杀容错测试套件
+    ├── unit/                               # 内核纯单测 + operator new 零分配守卫 + Checkpoint 等价性测试
+    ├── scenarios_24h/                      # 等效 24 小时复合异常场景集（含 NTP 跳变/跨零点/断网/续扫）
+    └── chaos_powerloss/                    # 随机断电 500 次与算法子进程 kill -9 混沌容错测试
 ```
 
 ---
 
-## 三、 核心子系统具体实现规范
+## 三、 端侧中台核心子系统工程实现规范
 
 ### 3.1 线程拓扑与零锁确定性内核契约
 
-为适配消费级低成本 SoC（如双核/四核 Cortex-A35/A53/A55，256MB～512MB RAM）并杜绝锁竞争，整机中台进程严格限制为 **4 类固定职责线程**（启动期一次性创建，运行期零动态启停线程）：
+为适配主流消费级 Linux SoC（双核/四核 Cortex-A35/A53/A55，256MB～512MB RAM）并保证 P0 毫秒级实时抢占，中台进程严格固定为 **5 类职责正交的线程**（启动期一次性创建，运行期零动态启停）：
 
-| 线程名称 | 数量 | 实时调度建议 | 职责与禁令红线 |
-| :--- | :--- | :--- | :--- |
-| `io_reactor` | 1 | `SCHED_FIFO` 中高优 | `epoll_wait` 极速收包写入预分配 `RawFramePool`；**严禁解析大 JSON、严禁阻塞写文件** |
-| `prep_worker` | 1～2 | `SCHED_OTHER` 普通 | 无状态反序列化与校验，附带输入通道到达序号送入 `ReorderBarrier`；**严禁访问 `Blackboard`** |
-| `brain_strand` | **唯一 1 个** | `SCHED_FIFO` **最高优绑核** | 独占驱动 `IdealKernel`（定序出队 → 录内存环 → 黑板更新 → 仲裁 → HFSM/BT → 安全护栏 → 队列冲刷），单步耗时 **< 200μs**，**全程零业务 `mutex`** |
-| `io_persist_bg` | 1 | `SCHED_OTHER` 低优 | 异步消费 `FlightRecorder` 落盘块与 `AtomicFileWriter` 持久化请求，**绝不阻塞 `brain_strand` 实时响应** |
+| 线程名称 | 数量 | 实时调度策略 | 核心职责与禁令红线 |
+| :--- | :---: | :--- | :--- |
+| `io_rt_fast` | 1 | `SCHED_FIFO` 中高优 | `epoll_wait` 极速收取 HWA 标准硬件帧、Watchdog `pidfd`/心跳、算法轻量摘要与逻辑 `timerfd`，写入快通道无锁 SPSC 队列；**严禁解析大 JSON、严禁阻塞写盘** |
+| `io_north_slow` | 1 | `SCHED_OTHER` 普通 | 异步处理北向大体积 App/MQTT/Matter JSON 解析与字段清洗，转成强类型 `FactPayload` 后投递慢通道有界队列；**严禁访问 `KernelState`、绝不阻塞快通道** |
+| `brain_strand` | **唯一 1 个** | `SCHED_FIFO` **最高优绑核** | 优先排空快通道、再消费慢通道，统一赋 `seq_id` 与 `logical_time_us`，独占执行 `DeterministicBrainEngine::stepOneEvent`；单步 **< 200μs**，**全程零业务互斥锁、零阻塞 I/O、零堆分配** |
+| `io_tx_flusher` | 1 | `SCHED_FIFO` 中优 | 异步消费 `DeferredOutputBus` 的有界 TX 队列并写入 HWA/Algo/系统基座 IPC；确保下游满缓冲或挂起时**绝不反压卡死 `brain_strand`** |
+| `io_persist_bg` | 1 | `SCHED_OTHER` 低优 | 异步消费 `FlightRecorder` 落盘块压缩（限流配额）及 `ABSlotAtomicWriter` 持久化请求，**绝不抢占实时线程** |
 
-#### 核心确定性单步调度 C++ 接口契约
+#### 核心确定性单步调度 C++17/20 接口契约
 
 ```cpp
 namespace cbot::core {
 
 struct EventEnvelope {
-    uint64_t seq_id{0};            // ReorderBarrier 赋予的全局严格单调递增序号
-    uint64_t logical_time_us{0};   // IClockSource 统一注入的逻辑微秒时间戳
-    uint32_t random_seed{0};       // 若涉及随机脱困角度，随信封显式注入确定性种子
-    FactPayload payload;           // std::variant 强类型值对象，严禁携带裸指针或外部可变引用
+    uint64_t seq_id{0};            // brain_strand 入口赋予的全局严格单调递增序号
+    uint64_t logical_time_us{0};   // IClockSource 注入的单调逻辑微秒时间戳
+    uint32_t random_seed{0};       // 涉及随机脱困策略时显式注入确定性种子
+    FactPayload payload;           // 定长值语义 std::variant（内含 FixedString / StaticVector，零堆分配）
 };
 
 class DeterministicBrainEngine final {
 public:
     DeterministicBrainEngine(CapabilityProfile profile,
-                             IClockSource& clock,
                              IFlightRecorder& recorder,
                              DeferredOutputBus& out_bus);
 
-    // 唯一推进入口：仅在 brain_strand 单线程调用（或离线回放单步调用）
+    // 唯一推进入口：仅在 brain_strand 单线程（或离线回放器）调用，全程 noexcept 且零堆分配
     void stepOneEvent(const EventEnvelope& ev) noexcept {
-        // 1. 唯一录制切面：先记输入事件，周期性生成十余 KB 全量状态检查点
+        raw_intents_.clear();
+        veto_reports_.clear();
+
+        // 1. 先记录输入事实 WAL（保证回放顺序 100% 唯一）
         recorder_.recordEvent(ev);
-        if (recorder_.shouldTakeCheckpoint(ev.logical_time_us)) {
-            recorder_.recordCheckpoint(ev.seq_id, ev.logical_time_us,
-                                       hfsm_.serializeState(),
-                                       bt_runner_.serializeState(),
-                                       blackboard_.serializeSnapshot());
+
+        // 2. 分域受控更新权威黑板（含去抖状态、WallClockSlice 及 ActionTracker 回执处理）
+        state_.blackboard.beginStep(ev.seq_id, ev.logical_time_us);
+        fact_ingestor_.ingest(ev, state_);
+
+        // 3. 统一指令仲裁器裁决（6 级矩阵 + 幂等 cmd_id 应答）
+        const ArbitrationDirective dir = arbitrator_.evaluate(ev, state_, profile_, raw_intents_);
+
+        // 4. 顶层跨品类 HFSM 处理安全/故障父状态跃迁与互斥生存态切换
+        hfsm_.step(dir, state_, profile_, raw_intents_);
+
+        // 5. 若当前模态允许执行策略树，响应式单拍 Tick 轻量无状态 BT
+        if (hfsm_.isGoalTreeEnabled(state_.hfsm_state)) {
+            bt_runner_.tickOnce(state_, profile_, raw_intents_);
         }
 
-        // 2. 分域受控更新权威黑板，并重置本拍脏字段掩码
-        blackboard_.beginStep(ev.seq_id, ev.logical_time_us);
-        fact_ingestor_.ingestToBlackboard(ev, blackboard_);
+        // 6. 单拍意图冲突合并与去重（同执行器按最高优先级/终态合并）
+        intent_merger_.coalesceInPlace(raw_intents_);
 
-        // 3. 唯一指令仲裁器裁决（抢占 / 入挂起队列 / 拒绝并回报错误码）
-        const ArbitrationResult arb = arbitrator_.evaluate(ev, blackboard_, profile_, raw_intents_);
-
-        // 4. 顶层 HFSM 处理安全/故障父状态抢占与宏观模态跃迁
-        hfsm_.step(arb, blackboard_, profile_, raw_intents_);
-
-        // 5. 若当前模态允许执行策略树，响应式单拍 Tick 行为树
-        if (hfsm_.isGoalTreeEnabled()) {
-            bt_runner_.tickOnce(blackboard_, profile_, raw_intents_);
+        // 7. 正交安全护栏终审：裁剪/覆写违规意图，并生成 VetoReport 回填闭环
+        safety_shield_.enforceInvariants(state_.blackboard.readView(), profile_,
+                                         raw_intents_, veto_reports_);
+        if (!veto_reports_.empty()) {
+            // 立即将遭拦截动作置为 VetoedBySafety 通知 BT，并记录安全审计切片
+            action_tracker_.applySafetyVetoes(veto_reports_, state_.action_tracker);
+            fault_manager_.recordSafetyVetoes(veto_reports_, state_.blackboard);
         }
 
-        // 6. 硬编码正交安全护栏终审（离地停刀/停刷、童锁、水电互斥一票否决）
-        safety_shield_.enforceInvariants(blackboard_.readView(), profile_, raw_intents_);
-
-        // 7. 收集黑板脏分域摘要生成增量上报意图，提交状态并统一延迟冲刷外部输出
-        if (blackboard_.hasDirtySlices()) {
-            raw_intents_.push_back(MakeStateDigestIntent(blackboard_.exportDirtyDigest()));
+        // 8. 生成增量脏分域上报意图，原子提交本拍状态 State_k
+        if (state_.blackboard.hasDirtySlices()) {
+            raw_intents_.push_back(MakeStateDigestIntent(state_.blackboard.exportDirtyDigest()));
         }
-        blackboard_.commitStep();
-        out_bus_.enqueueAndFlushAll(std::move(raw_intents_));  // 严禁槽函数同步回调重入本函数！
+        state_.last_seq_id = ev.seq_id;
+        state_.logical_now = ev.logical_time_us;
+        state_.blackboard.commitStep();
+
+        // 9. 状态提交后再按需写 Checkpoint：保证 Checkpoint(last_seq_id = K) 严丝合缝对应 State_K！
+        if (recorder_.shouldTakeCheckpoint(ev.logical_time_us, state_.hfsm_state.mode_changed)) {
+            recorder_.recordCheckpoint(state_);
+        }
+
+        // 10. 非阻塞延迟冲刷至有界 TX 队列（由 io_tx_flusher 异步发出，严禁回调重入）
+        out_bus_.enqueueBatchNonBlocking(raw_intents_);
     }
+
+    bool restoreFromCheckpoint(const KernelStateSnapshot& snap) noexcept;
 
 private:
     CapabilityProfile profile_;
-    Blackboard blackboard_;
-    FactIngestor fact_ingestor_;
+    KernelState state_;                         // 单一聚合可序列化根状态
+    FactIngestor fact_ingestor_;                // 无私有可变状态纯逻辑处理器
     CommandArbitrator arbitrator_;
     TopLevelHFSM hfsm_;
-    BehaviorTreeRunner bt_runner_;
+    StatelessBTRunner bt_runner_;
+    IntentMerger intent_merger_;
     SafetyShield safety_shield_;
+    ActionTracker action_tracker_;
+    FaultManager fault_manager_;
     IFlightRecorder& recorder_;
     DeferredOutputBus& out_bus_;
-    IntentBuffer raw_intents_;     // 预分配静态容量缓冲区，运行期零堆内存分配
+    StaticVector<EffectIntent, 64> raw_intents_;
+    StaticVector<VetoReport, 16> veto_reports_;
 };
 
 } // namespace cbot::core
 ```
 
-### 3.2 受控版本化权威黑板（Single-Writer SSOT Blackboard）实现规范
+### 3.2 严格单一写者权威黑板（Single-Writer SSOT）与双轨时间模型
 
-为彻底根治“黑板退化为谁都能改的全局变量垃圾场”以及“端云/UI 状态不一致脑裂”，黑板实现强制遵循**分域强类型切片（Typed Slices）+ 编译期写令牌（`WriteToken<SliceT>`）**机制：
+#### 1. 分域强类型切片与编译期唯一写令牌（`WriteToken<SliceT>`）
+
+每个黑板切片在初始化期仅签发**唯一一枚** `WriteToken<SliceT>`，彻底杜绝多人/多模块交叉改写：
 
 | 黑板状态分域（Slice） | 核心字段示例 | **唯一合法写者（Single Writer）** | 典型只读消费者 |
 | :--- | :--- | :--- | :--- |
-| `ChassisSensorSlice` | 悬崖位图、碰撞、离地标志、倾角、雨水、水压、轮速过流 | `FactIngestor (Hardware)` | `SafetyShield`、`TopLevelHFSM`、BT 条件节点 |
-| `PowerThermalSlice` | 电量 SOC、充放电电流、在桩触点态、电芯温度 | `FactIngestor (Power)` | `CommandArbitrator`、低电回充子树、OTA 准入器 |
-| `CognitionMapSlice` | 定位质量等级（Fix/Float/Lost）、当前分区 ID、地图就绪态 | `FactIngestor (Algo)` | 选区校验器、定位退化恢复子树、北向地图摘要 |
-| `StationActuatorSlice` | 清水/污水箱状态、集尘袋状态、机械臂位姿、刀盘转速态 | `FactIngestor (Station/Actuator)` | 基站自清洁子树、`SafetyShield` |
-| `TaskSessionSlice` | 任务 ID、作业类型、已完成分区集、`TaskCheckpoint` 断点 | `TopLevelHFSM` & `BehaviorTreeRunner` | 断点持久化器、App 进度条上报器 |
-| `FaultRegistrySlice` | 当前活跃故障码集合、最高故障等级、自愈重试计数 | `FaultManager` | `TopLevelHFSM`、声光告警器、售后诊断打包器 |
+| `HardwareSensorSlice` | 悬崖、碰撞、离地、倾角、雨水、水压、**MCU 硬件安全锁存态** | `FactIngestor (HWA)` | `SafetyShield`、`TopLevelHFSM`、BT 条件节点 |
+| `PowerThermalSlice` | 电量 SOC、充放电电流、在桩触点态、电芯温度、是否正在充电 | `FactIngestor (Power)` | `CommandArbitrator`、回充子树、OTA 准入器 |
+| `CognitionMapSlice` | 定位质量（Fix/Float/Lost）、当前分区 ID、地图就绪态、算法健康度 | `FactIngestor (Algo/WD)` | 选区校验器、定位退化子树、北向上报器 |
+| `StationActuatorSlice` | 清水/污水箱态、尘袋态、机械臂位姿、刀盘转速与升降高度 | `FactIngestor (Actuator)` | 维护/自洁子树、`SafetyShield` |
+| `ClockWallSlice` | UTC 秒级时间戳、本地时区偏移、DST 规则、NTP 同步有效标志 | `FactIngestor (WallClock)` | 本地定时预约评估器、勿扰时段（DND）判断器 |
+| `TaskLifecycleSlice` | 任务 ID、作业类型、任务主阶段、是否挂起待续作标志 | **`TopLevelHFSM`** | `CommandArbitrator`、OTA 准入器、UI 视图 |
+| `TaskProgressSlice` | 已完成分区集、实时断点坐标 `TaskCheckpoint`、进度百分比 | **`StatelessBTRunner`** | 断点持久化器、续作恢复节点、App 进度同步 |
+| `FaultSafetySlice` | 当前活跃故障码集、最高等级、自愈重试次数、**安全护栏否决审计计数** | `FaultManager` | `TopLevelHFSM`、声光告警、售后诊断打包器 |
 
-* **编译期只读隔离**：行为树普通条件节点与北向上报器仅能获取 `const BlackboardReadView&`，在 C++ 语法层面无法修改任何黑板字段；写入操作必须持有对应分域在初始化期签发的唯一 `WriteToken<SliceT>`。
-* **增量脏标记（`DirtyMask`）**：每次分域字段实际发生值变化时自动置位 `uint64_t dirty_mask_`；每步结束时北向状态同步器只读取同一份黑板脏切片向 App/云端影子/灯效广播，确保整机内外状态 **100% 同源无脑裂**。
+* **同源增量同步（`DirtyMask`）**：任何切片字段发生实际变化即置位对应比特；单步提交时仅读取同一份权威脏切片生成 `StateDigestIntent`，向 App/云端影子/机身灯效与语音同源广播，从机制上根除端云状态脑裂。
 
-### 3.3 唯一指令仲裁矩阵、顶层 HFSM 与行为树协同设计
+#### 2. 单调逻辑时钟 + 墙上时钟双轨建模
+
+* **单调逻辑时钟（`logical_time_us`）**：永远严格递增，由 `DeterministicTimerWheel` 独占驱动所有超时、重试间隔、避雨倒计时、Deadman 保护与仿真快进；
+* **墙上时钟（`ClockWallSlice`）**：由系统层 RTC/NTP 通过 `WallClockSync` 事实显式注入，仅用于判断“星期几几点触发预约”及“是否处于勿扰时段”。针对断网开机后连网导致的 **NTP 时钟跳变**与**夏令时切换**：
+  * 持久化每个预约项的 `last_fired_slot`（如 `2026-12-02#09:00`），时钟回拨绝不重复触发；
+  * 时钟前跳超过宽限窗口（如 15 分钟）时按策略跳过过期预约并上报跳过原因，绝不在半夜补跑白天错过的任务。
+
+### 3.3 六级指令仲裁矩阵、跨品类泛化 HFSM 与轻量无状态 BT
 
 #### 1. 六级指令优先级统一仲裁矩阵
 
-任何外部或内部触发源不得直接调用 `hfsm_.changeState()`，必须统一通过 `CommandArbitrator` 按如下 6 级静态矩阵裁决：
+任何内外触发源均不得绕过仲裁器直接切换状态，统一经 `CommandArbitrator` 裁决（北向指令携带 `cmd_id` 实现幂等去重与明确原因码回执）：
 
-| 优先级 | 触发源分类 | 典型事件举例 | 仲裁裁决规则（Preempt / Queue / Reject） |
-| :--- | :--- | :--- | :--- |
-| **P0（最高）** | 物理人身安全红线 | 机身离地/抱起、侧翻、急停拍下、水下漏水告警 | **无条件单拍抢占（Preempt）**一切模态（含产测/OTA），立即触发硬件停刀/停刷/制动 |
-| **P1** | 系统致命硬件/进程故障 | 轮毂堵转过流、激光雷达停转、SLAM 进程崩溃断连 | **立即抢占**当前作业转入 `Fault` 或安全自愈悬停态，冻结运动意图并保存当前任务断点 |
-| **P2** | 本地物理直控与防呆锁 | 机身电源/回充实体按键（未开童锁时） | **抢占**远程指令与自动作业（切换暂停/回充）；若童锁激活则直接 **Reject** 并提示音反馈 |
-| **P3** | 生存边界自主保护 | 电量跌破回充红线（如 <15%）、割草突遇大雨、污水箱满 | **抢占挂起**当前作业子树，自动写入 `TaskCheckpoint` 后切入 `Returning` 返航 |
-| **P4** | 远程主动人机交互 | App 选区清扫/暂停、离线语音指令、Matter 房间调度 | 在 `Idle/Working/Paused` 态合法切换或更新参数；在 `OTA/Fault/P0` 态明确 **Reject（返回具体原因码）** |
-| **P5（最低）** | 后台自治与排程请求 | 本地定时预约到点、充满电断点续扫触发、静默 OTA 请求 | 仅在 `Idle/Docked` 且非勿扰时段、电量达标时准入执行；冲突时自动 **Queue 延后**或放弃本次排程 |
+| 优先级 | 触发源分类 | 典型事件举例 | 仲裁裁决规则（Preempt / Queue / Reject）与特殊边界 |
+| :---: | :--- | :--- | :--- |
+| **P0（最高）** | 物理人身安全红线 | MCU 硬件急停锁存、离地/侧翻、水下舱内漏水（按品类策略界定） | 常规运行态**无条件单拍抢占**进入 `EmergencyStop`；**例外边界**：① `Upgrading` 期间执行器本已断电锁死，若正处 MCU/分区原子刷写窗口，由 `SafetyShield` 维持禁能但不强杀刷写（防变砖），刷写结束后再收敛；② `FactoryTest` 使用独立产测安全策略，允许合规测试离地/悬崖开关 |
+| **P1** | 致命硬件与进程故障 | 轮毂/刀盘过流堵转、激光雷达停转、算法子进程 Crash 断连 | **立即抢占**作业，冻结运动并落盘任务断点，先进入短暂自愈/悬停，自愈超限升格为 `Fault` |
+| **P2** | 本地物理直控与防呆锁 | 实体电源/启停/回充键、长按关机、童锁开关 | 未开童锁时**抢占**远程交互与自动作业；童锁激活时 **Reject** 并触发提示音；长按关机转入 `ShuttingDown` |
+| **P3** | 生存边界自主保护 | 低电回充红线（如 <15%）、割草突遇大雨、基站污水箱满、极低电保护关机（<3%） | 低电/大雨/脏布时**抢占挂起**作业并保存 `TaskCheckpoint`，切入 `Returning → TaskSuspended`；极低电直接切 `ShuttingDown` |
+| **P4** | 远程主动人机交互 | App 选区清扫/暂停/召回、离线语音、Matter 调度、蓝牙遥控示教（`Teleop`） | 在 `Standby/Working/Paused/TaskSuspended` 合法流转；在 `Upgrading/Fault/EmergencyStop/FactoryTest` 明确 **Reject（附精确原因码）** |
+| **P5（最低）** | 后台自治与定时排程 | 本地定时预约到点、充满电自动断点续作、静默 OTA 请求 | **仅在 `Standby` 且无挂起未完任务**（自动续作除外）、非勿扰时段、电量达标时准入；冲突时自动 **Queue 延后**或按规则放弃并上报原因 |
 
-#### 2. 顶层 HFSM 标准 12 模态流转设计
+#### 2. 跨品类泛化顶层 HFSM 模态流转
 
-顶层状态机严控在 **12 个宏观互斥模态**，利用父状态 `OperationalSuperState` 统一收口低电、故障与急停跳转，杜绝子状态重复连线：
+在原 12 模态基础上修复了“扫地机中心化”、“中途回充续扫借道 `Docked` 被误抢占”、“缺少优雅关机态”及“故障复位只能回 `Idle`”四大缺陷，收敛为 **13 个跨品类通用互斥模态**：
 
 ```mermaid
 stateDiagram-v2
     [*] --> Booting
-    Booting --> Idle : 自检通过 (离桩)
-    Booting --> Docked : 自检通过 (在桩)
-    Booting --> FactoryTest : 检测到产测治具信令
+    Booting --> Standby : 自检通过或 Fail-Open 降级 (区分在桩/离桩/待捞起)
+    Booting --> FactoryTest : 检测到产测治具握手密钥
 
     state OperationalSuperState {
-        Idle --> Working : 启动清扫/割草/洗池
-        Docked --> Working : 出桩启动任务
+        Standby --> Working : 启动清扫 / 割草 / 洗池 / 建图
+        Standby --> Teleop : 蓝牙遥控示教 (割草建边界等，刀盘锁死+Deadman)
+        Standby --> Maintenance : 触发基站自洁 / 集尘 / 排污维护
+        Standby --> Standby : 静置超时切换低功耗休眠 / 按键唤醒 (支持在桩与离桩)
+
+        Teleop --> Standby : 退出遥控或 Deadman 超时停机
+        Maintenance --> Standby : 维护完成或中止
+
         Working --> Paused : 用户暂停 / 短时中断
         Paused --> Working : 恢复作业
-        Paused --> Idle : 超时取消
-        Working --> Returning : 任务完成 / P3低电或避雨抢占 / 回洗拖布请求
-        Paused --> Returning : 召回指令
-        Returning --> Docked : 对桩/靠岸成功
-        Docked --> SelfCleaning : 触发集尘/洗烘/基站自洁
-        SelfCleaning --> Docked : 自洁完成或中止
-        Idle --> Sleep : 静置超时低功耗休眠
-        Sleep --> Idle : 按键 / 唤醒事件
+        Paused --> Standby : 超时或用户取消任务
+        Paused --> Returning : 召回返航
+
+        Working --> Returning : 任务完结 / P3低电或避雨 / 中途回洗请求
+        Returning --> Standby : 任务已完结并成功归位 (在桩/靠壁待捞起)
+        Returning --> TaskSuspended : 中途回充或回洗归位 (锁定任务上下文，防 OTA/P5 劫持)
+
+        TaskSuspended --> Maintenance : 执行中途洗布 / 集尘
+        Maintenance --> TaskSuspended : 中途维护结束，继续等待充电或条件就绪
+        TaskSuspended --> Working : 电量达标 / 雨停延时结束 -> 自动断点续作
+        TaskSuspended --> Standby : 用户主动取消续作或超时放弃
     }
 
-    Docked --> Upgrading : OTA准入通过 (在桩 + 电量达标 + 非作业态)
-    Upgrading --> Booting : 升级完成重启 / 回滚恢复
+    Standby --> Upgrading : OTA 准入通过 (仅限纯空闲在桩 + 电量达标 + 无挂起任务)
+    Upgrading --> Booting : 升级完成重启或回滚恢复
 
-    OperationalSuperState --> EmergencyStop : P0 离地/急停/倾翻抢占
-    EmergencyStop --> Idle : 危险解除且人工确认复位
+    OperationalSuperState --> EmergencyStop : P0 物理安全抢占 (按品类策略判定)
+    EmergencyStop --> Standby : 危险解除 + 人工复位并清除 MCU 安全锁存 (按物理态归位)
 
-    OperationalSuperState --> Fault : P1 硬件/算法致命故障
-    Fault --> Idle : 自愈成功 / 用户排障清除
+    OperationalSuperState --> Fault : P1 致命故障或自愈超限
+    Fault --> Standby : 自愈或排障清除 (按物理态回在桩/离桩)
+    Fault --> Paused : 作业中可恢复轻故障清除且保留断点
+
+    OperationalSuperState --> ShuttingDown : 长按关机 / 极低电保护 (<3%)
+    Fault --> ShuttingDown : 极低电保护关机
+    ShuttingDown --> [*] : 原子落盘断点与 WAL -> 通知 MCU 断电
 ```
 
-#### 3. 行为树动态拼装与 `CapabilityProfile` 驱动规范
+#### 3. 轻量无状态可序列化 BT 引擎与 `CapabilityProfile` 驱动
 
-严禁在 C++ 代码中出现 `if (sku == "Ultra_Pro_Max")`！新机型接入只需提供一份如下结构的 `CapabilityProfile` 声明文件，由 `BehaviorTreeRunner` 按能力特征动态绑定子树：
+为避免原版 `BehaviorTree.CPP` 在**运行态 Checkpoint 完整序列化、禁止物理时钟、零堆分配与 `noexcept`** 四项硬指标上的冲突，中台采用**轻量级无状态可序列化 BT 内核（`StatelessBTRunner`）**：
+
+* **节点完全无状态**：所有控制节点（`Sequence`/`Fallback`/`ReactiveSequence`/`ReactiveFallback`/`Retry`/`Timeout`）与叶子节点本身只保存静态拓扑配置，**严禁持有任何可变成员变量**；所有运行期游标、重试计数、逻辑截止时刻 `deadline_us` 与关联的 `action_id` 全部集中存放在 `KernelState::bt_runtime_state` 定长 POD 表中，随时可微秒级完整序列化与比特级还原。
+* **纯逻辑时钟驱动**：`Timeout` / `Delay` 节点全部通过 `state.logical_now` 与 `DeterministicTimerWheel` 计算到期，零 `steady_clock` 调用。
+* **生态兼容**：保留声明式配置文件装配（按 `CapabilityProfile` 动态绑定子树）与外置状态投影桥接（可在调试/回放模式下通过独立旁路端口将树节点状态流实时推送至 `Groot2` / `Foxglove` 可视化面板）。
 
 ```yaml
-# profiles/vacuum_flagship_arm.yaml 示例
-sku_id: "cbot_vac_s9_arm"
-category: "VACUUM"
+# profiles/mower_rtk_dual_blade.yaml 跨品类配置示例
+sku_id: "cbot_mower_m8_rtk"
+category: "MOWER"
 capabilities:
-  has_auto_dust_collect: true
-  has_hot_water_mop_wash: true
-  has_robotic_arm_picker: true
-  has_dual_blade_deck: false
-safety_invariants:
-  stop_actuators_on_lift: true
-  max_tilt_deg: 25.0
-  min_ota_battery_pct: 30
+  has_dual_blade_deck: true
+  has_rtk_gnss: true
+  has_rain_sensor: true
+  supports_teleop_mapping: true
+safety_policy:
+  lift_action: "P0_EMERGENCY_STOP"        # 割草/扫地为 P0 急停；泳池机则配置为 "NORMAL_RETRIEVAL"
+  max_tilt_deg: 30.0
+  teleop_deadman_timeout_ms: 500
+  min_ota_battery_pct: 35
 behavior_trees:
-  working_main: "trees/vacuum/main_clean_with_arm.xml"
+  working_main: "trees/mower/rtk_multi_zone_mow.xml"
   returning_dock: "trees/common/smart_dock_retry.xml"
-  self_cleaning: "trees/vacuum/station_hotwash_dry.xml"
+  suspended_wait: "trees/mower/charge_and_rain_wait.xml"
+```
+
+### 3.4 正交 `SafetyShield`、MCU↔中台 安全锁存握手与 `ActionTracker` 闭环
+
+1. **MCU 硬件急停 ↔ 中台软件锁存同步契约**：
+   * 当发生离地、倾翻、急停拍下或悬崖险情时，**MCU 固件/硬件回路在 `< 5ms` 内自主切断驱动轮与刀盘/滚刷 PWM 并置位 `hw_safety_latched = true`**，随后经 HWA 快通道上报；
+   * 中台 `SafetyShield` 检测到 `hw_safety_latched == true` 后，无条件剥离本拍一切运动与执行器开启意图，并将状态收敛至 `EmergencyStop`；
+   * 只有当危险传感器全部恢复正常**且收到人工确认复位指令**后，中台才通过 `IHwaChassisPort` 下发带递增令牌的 `ClearSafetyLatch(latch_token)` 请求 MCU 解除硬件锁存，避免中台周期指令意外重启执行机构。
+2. **单拍意图合并与 `ActionTracker` 防串味栅栏**：
+   * `IntentMerger` 在每拍进入 `SafetyShield` 之前，对发往同一目标端口的冲突意图按优先级合并（如 `STOP > PAUSE > MOVE`）；
+   * `ActionTracker` 为每个南向长耗时异步动作分配全局递增 `action_id` 与当前模态代际号 `epoch`，维护 `PendingAck → Accepted → Running → Terminal(Succeeded / Failed / Canceled / TimedOut / VetoedBySafety)` 状态机：
+     * 任何 `action_id` 或 `epoch` 过期的迟到南向回调一律静默丢弃（防状态污染）；
+     * 针对 MCU 串口或基站弱链路指令，支持有限次自动重发与超时收敛；
+     * 一旦某动作被 `SafetyShield` 否决，同拍内立即置为 `VetoedBySafety`，确保 BT 立即感知并走安全退出分支，绝不空等超时。
+
+---
+
+## 四、 HWA（硬件抽象层）轻量架构规范与基础接口参考设计
+
+> [!NOTE]
+> **范围说明**：本仓库核心实现聚焦于端侧业务中台，本章对同属 SoC 软件块的 **HWA 层** 给出**精炼的架构规范、核心职能边界与基础接口参考设计**，指导 HWA 与中台、算法及 MCU 的协同解耦，不展开底层串口驱动与芯片寄存器细节。
+
+### 4.1 HWA 定位与四大核心职能
+
+**HWA（Hardware Abstraction Layer）** 是运行在 SoC 上、紧贴通用驱动层与外部 MCU（UART/USB）之上的独立软件服务层。其核心价值在于：**将不同机型千差万别的 MCU 协议帧格式、传感器型号与板级硬件接口屏蔽在 HWA 内部，向上输出一套跨品类、跨机型稳定的标准化硬件抽象契约，实现中台与算法的硬件无关复用**。
+
+HWA 严格收敛于以下 **四大核心职能**（严禁混入业务逻辑、状态机编排或云端策略）：
+
+1. **异构 MCU 数据帧解耦与协议归一**：对接不同机型/不同代际 MCU 的 UART 串口或 USB 私有二进制帧（帧头、字节序、位域差异、版本演进），统一翻译为强类型、语义稳定的标准结构化事件与控制指令。
+2. **板级外设与传感能力统一暴露**：收敛与抽象电池 BMS、物理按键、急停/悬崖/碰撞/离地/倾角/雨淋/水位等安规环境传感、机身灯效/蜂鸣、产测硬件触发信号及部分板级电源开关。
+3. **双通路数据分发（控制面与高频数据面分离）**：
+   * 离散低频控制与状态（数十 Hz 级）经标准控制通道对接**业务中台**；
+   * 高频连续原始传感流（如 100Hz～400Hz IMU、高精度轮速里程计）经低延迟/共享内存通道直供**算法块**，绝不绕行中台。
+4. **物理通信链路守护与硬件安全透传**：负责串口/USB 帧 CRC 校验、粘包拆包、心跳保活、断链重连、开机 MCU 固件版本/RTC 同步握手，以及高优透传 MCU 硬件急停锁存状态与中台安全解锁令牌。
+
+### 4.2 边界厘清：HWA 层 vs 中台内部南向 Port 适配器
+
+为避免架构概念重叠，必须清晰区分以下两层“抽象”的正交职责：
+
+```mermaid
+flowchart LR
+    Core["中台纯逻辑内核\n(libcbot_core)"]
+    Port["中台南向纯虚 Port\n(IHwaChassisPort 等)"]
+
+    subgraph Adapters["中台 adapters/ (按运行环境装配，解决可测性与同构)"]
+        A_Real["real_hwa_ipc\n(真机环境适配)"]
+        A_Sim["sim_fast2d / sim_3d\n(虚拟物理场仿真桩)"]
+        A_Rep["replay\n(历史黑匣子断言桩)"]
+    end
+
+    subgraph RealHW["真机硬件侧 (解决跨机型硬件差异复用)"]
+        HWA["HWA 硬件抽象层\n(屏蔽机型 A/B/C 的 MCU 帧与外设差异)"]
+        MCU_A["机型 A MCU (UART 协议 v1)"]
+        MCU_B["机型 B MCU (USB 协议 v2)"]
+        Periph["板级外设 (IMU / 4G / 开关)"]
+    end
+
+    Core --> Port
+    Port --> A_Real & A_Sim & A_Rep
+    A_Real <-->|"标准 HWA IPC 契约"| HWA
+    HWA <--> MCU_A & MCU_B & Periph
+```
+
+| 对比维度 | HWA 硬件抽象层（SoC 独立硬件服务） | 中台内部南向 Port 适配器（`adapters/`） |
+| :--- | :--- | :--- |
+| **解决的核心问题** | **跨真机机型复用**：屏蔽不同 SKU、不同硬件平台、不同 MCU 协议帧与驱动接口的物理差异 | **跨运行环境同构**：让同一份中台核心代码在真机、L1 回放、L2 2D 仿真、L3 3D 仿真间零修改切换 |
+| **运行位置** | 仅运行在**真机 SoC** 上（独立进程） | 随中台编译装配（真机态对接 HWA，仿真态对接仿真器） |
+| **依赖关系** | 依赖 SoC 通用驱动层（UART/USB/GPIO/I2C 等） | 纯面向 `hwa_spec/` 标准契约与内存接口，零物理驱动依赖 |
+
+### 4.3 HWA 基础接口参考设计（轻量契约）
+
+HWA 对外暴露 **4 组简洁的正交抽象通道**，所有跨进程契约统一沉淀在 `hwa_spec/` 头文件中：
+
+| 抽象通道分组 | 方向 | 核心消息 / 接口语义 | 消费方 / 调用方 |
+| :--- | :--- | :--- | :--- |
+| **1. 底盘与执行器通道** | 双向 | 下行：运动控制权切换、限速/制动、风机/刀盘/水泵/机械臂抽象功率指令、安全锁存解锁请求；上行：轮速/执行器实态、堵转过流、**MCU 硬件急停锁存态** | 业务中台（运动速度高频下发可由算法按控制权直连） |
+| **2. 能源与系统身份通道** | 双向 | 上行：BMS 电量/电压/电流/电芯温度/在桩触点、MCU 版本、RTC 时间、产测治具触发；下行：充放电通断控制、软关机/整机断电指令 | 业务中台 |
+| **3. 交互与环境传感通道** | 双向 | 上行：物理按键事件、悬崖/碰撞/离地/倾角/翻盖/雨淋/水位与舱内漏水告警；下行：机身灯效模式、指示灯/蜂鸣控制 | 业务中台 |
+| **4. 算法高频旁路通道** | 单向直传 | 100Hz～400Hz 带单调硬件时间戳的 IMU、码盘/轮速里程计（共享内存或低延迟本地通道） | **算法块直连（不经中台）** |
+
+#### 基础 C++ 契约参考（`hwa_spec/` 示意）
+
+```cpp
+namespace cbot::hwa {
+
+// 1. 标准化硬件安全锁存与底盘传感事实（屏蔽所有机型原始位域差异）
+struct SafetyLatchState {
+    bool hw_estop_latched{false};       // MCU 硬件条件反射已锁存停机
+    uint32_t latch_reason_mask{0};      // LIFT / TILT / CLIFF / ESTOP_BTN / WATER_INGRESS
+    uint32_t latch_epoch{0};            // 锁存代际号，用于与中台 ClearSafetyLatch 令牌匹配
+};
+
+struct ChassisTelemetry {
+    uint64_t hw_timestamp_us{0};
+    SafetyLatchState safety_latch;
+    uint32_t bumper_cliff_mask{0};
+    float tilt_deg{0.0f};
+    bool rain_detected{false};
+    bool submerged_in_water{false};     // 泳池机入水/出水传感统一抽象
+    uint32_t actuator_fault_mask{0};    // 轮毂/刀盘/风机/水泵过流或堵转
+};
+
+// 2. 标准化执行器控制意图（跨扫地/割草/泳池统一枚举与归一化参数）
+enum class ActuatorKind : uint8_t {
+    kChassisDrive, kVacuumFan, kMowerBladeDeck, kPoolPump, kRoboticArm, kStationModule
+};
+
+struct ActuatorCommand {
+    uint64_t action_id{0};              // 与中台 ActionTracker 对齐的关联 ID
+    ActuatorKind kind{ActuatorKind::kChassisDrive};
+    bool enable{false};
+    float normalized_level{0.0f};       // 归一化档位 [0.0, 1.0]，由 HWA 映射至具体硬件转速/PWM
+};
+
+// 3. 标准化 BMS 电源与系统信息
+struct BatteryBmsState {
+    uint8_t soc_pct{0};
+    int16_t current_ma{0};
+    int16_t temp_deci_c{0};             // 0.1℃ 单位
+    bool on_dock_contact{false};
+    bool is_charging{false};
+};
+
+// 4. HWA 面向中台的轻量抽象服务接口（真机由 HWA IPC 客户端实现，仿真由虚拟世界桩实现）
+class IHwaServicePort {
+public:
+    virtual ~IHwaServicePort() = default;
+    virtual bool isHwaReady() const noexcept = 0;
+    virtual bool sendEmergencyStop() noexcept = 0;                          // 走高优不丢弃槽位
+    virtual bool sendClearSafetyLatch(uint32_t latch_epoch) noexcept = 0;   // 中台解锁 MCU 硬件锁存握手
+    virtual bool sendActuatorCommand(const ActuatorCommand& cmd) noexcept = 0;
+    virtual bool sendPowerOffRequest(uint32_t delay_ms) noexcept = 0;       // 优雅关机断电通知
+    virtual bool sendIndicatorCommand(uint16_t led_pattern, uint16_t beep_code) noexcept = 0;
+};
+
+} // namespace cbot::hwa
 ```
 
 ---
 
-## 四、 Simulation-First 三级仿真与秒级确定性回放实现规范
+## 五、 端侧中台重点职能的核心业务与交互流程
 
-### 4.1 零 `#ifdef SIM` 时间与定时器虚拟化实现
+为直观展示上述静态分层与内核契约如何在真实量产场景下动态运转，本节梳理端侧中台最核心的 **五大典型业务流程**。
 
-1. **封杀直接系统时间调用**：`core/` 目录下禁止包含任何调用 `std::chrono::steady_clock::now()`、`gettimeofday()`、`std::this_thread::sleep_for()` 或 `epoll_wait` 超时硬编码逻辑。
-2. **统一确定性时间轮（`DeterministicTimerWheel`）**：模块注册延时或周期任务全部通过 `timer_wheel.scheduleAfter(delay_us, TimerTag)` 注册在内核最小堆中。
-   * **真机模式**：`RealClockAdapter` 根据最小堆堆顶到期时间设置底层 Linux `timerfd`，到期后生成 `EventEnvelope{TimerTick}` 送入定序队列；
-   * **超倍速仿真模式**：`FastForwardClockAdapter` 在当前输入事件队列排空后，**不等待哪怕 1 微秒物理时间**，直接将虚拟时钟拨快跳跃至最小堆下一个最近定时器到期时刻 `next_due_us` 并立即弹出 `TimerTick`！这使得真实世界耗时 **24 小时的跨天定时预约 + 充电等待 + 多轮清扫回归测试可在数秒至数分钟内全速跑完**。
+### 5.1 流程一：整机冷启动、HWA/MCU 握手与 Fail-Open 降级就绪流程
 
-### 4.2 三级闭环仿真（SIL）工程装配矩阵
+保证冷启动时底层硬件与算法有序就绪；同时遵循 **Fail-Open 防变砖原则**——即便某个外设或算法节点在超时窗口（如 30s）内崩溃未就绪，中台仍安全降级进入 `Standby` 并上报诊断码，确保用户与售后依然可以通过 BLE/IoT 拉取黑匣子日志或执行 OTA 自救。
 
-同一份 `libcbot_core.a` 静态库连接三组不同的 `adapters/`，构建完整的研发质量防线：
+```mermaid
+sequenceDiagram
+    participant Base as SoC 系统基座
+    participant HWA as HWA 层 (对接 MCU)
+    participant Mid as 端侧业务中台 (Booting)
+    participant Algo as 算法块 (SLAM / Nav)
 
-| 仿真层级 | 可执行目标 | 时钟源注入 | 南向端口适配器注入 | 核心工程用途与执行频次 |
-| :--- | :--- | :--- | :--- | :--- |
-| **L1 开环事件回放 (LogSim)** | `cbot_replay_cli` | `ReplayTraceClock` | `AssertionStubPorts`（只记录不外发） | **每次本地排障 / PR 必跑**：毫秒级回灌线上故障包，断言状态机输出意图序列 100% 符合预期 |
-| **L2 轻量 2D 超倍速闭环 (Fast SIL)** | `cbot_fast_sil_runner` | `FastForwardClock` (10x～100x) | `Sim2DWorldPorts`（轻量运动学、耗电、基站水箱与故障注入器） | **每次 Git 提交 CI 门禁必跑**：5 分钟内并发跑通数百个长周期复合异常测试集（断网、抱起、卡困、低电续扫） |
-| **L3 高保真全栈物理闭环 (3D SIL)** | `cbot_mid_daemon` + `sim_3d_bridge` | `SimSyncClock` (同步 `/clock`) | `Gazebo / Isaac Sim IPC Ports`（对接真实 SLAM 与 PnC 进程） | **每日夜间构建 / 发版前联调**：验证草地打滑、泳池水动力学爬壁、室内动态障碍物等全链路算法-中台耦合表现 |
+    Base->>HWA: 启动 HWA 服务并打开 UART/USB 物理链路
+    Base->>Mid: 启动 cbot_mid_daemon (InitPhase 加载 Profile 与内存池)
+    Mid->>Mid: A/B 双槽校验加载配置与持久化断点 + 启动逻辑时间轮
+    Mid->>HWA: 查询 HWA 就绪 + 请求 MCU 版本与 RTC 墙上时间
+    HWA-->>Mid: 返回 MCU 版本 + RTC WallClockSync + 初始物理传感 (在桩/离桩)
+    Mid->>Algo: 订阅算法健康心跳并等待就绪确认 (设定 30s 逻辑超时)
 
-### 4.3 `Checkpoint + Event WAL` 黑匣子格式与 3 秒故障恢复流程
+    alt 正常路径：HWA 与核心算法均在超时内就绪
+        Algo-->>Mid: 上报 AlgoReady 摘要
+        Mid->>Mid: 核验上次 OTA 升级结果标志 (若有) -> 上报 OTA 事件
+        Mid->>Mid: HFSM 跃迁 Booting -> Standby (依据物理态置位在桩/离桩)
+    else 降级路径 (Fail-Open)：部分算法或传感器 30s 超时未就绪
+        Mid->>Mid: 写入对应启动故障码至 FaultSafetySlice
+        Mid->>Mid: HFSM 仍放行 Booting -> Standby (禁止启动作业，但开放 BLE/IoT 诊断与 OTA)
+    end
+```
 
-#### 1. 紧凑二进制黑匣子流结构（兼容 MCAP 通道规范）
+### 5.2 流程二：作业全生命周期与中途回充/回洗断点续作流程
 
-`FlightRecorder` 在内存中维护固定大小（如 8MB～16MB）的循环块缓冲区，包含三条标准记录通道：
-* `/cbot/meta`（文件头单帧）：记录固件 `git_commit_sha`、`CapabilityProfile` 哈希指纹、初始全局随机数种子。
-* `/cbot/checkpoint`（每 **30 秒** 或每次顶层 HFSM 模态跳变时写入一帧，约 **8KB～16KB**）：包含当前 `last_seq_id`、`logical_time_us`、HFSM 活跃状态栈、BehaviorTree 运行节点游标及 `Blackboard` 全分域二进制序列化镜像。
-* `/cbot/events`（连续增量流）：记录经过定序屏障的每一个 `EventEnvelope`（单帧平均仅 32～128 字节，8MB 内存足以完整缓存数小时的纯控制事件流！）。
+展示 `CommandArbitrator`、`TopLevelHFSM`、`StatelessBTRunner`、`TaskSuspended` 保护态与 `ABSlotAtomicWriter` 如何协同完成“作业 → 低电/脏布挂起 → 回充维护（防误劫持） → 无损续作 → 结算”全闭环：
 
-#### 2. 客诉/测试故障包 PC 端 3 秒秒级复现流程
+```mermaid
+sequenceDiagram
+    participant User as App / 按键 / 语音
+    participant Mid as 中台大脑 (brain_strand)
+    participant Algo as 算法块 (Nav / SLAM)
+    participant HWA as HWA / 基站执行器
+    participant Flash as 原子落盘 (io_persist_bg)
 
-1. 真机遇到 `Fault` 告警或用户点击 App“上传日志”时，`io_persist_bg` 线程将内存环形缓冲区快照采用 `zstd/lz4` 极速压缩落盘为单个 `.mcap` 诊断文件（通常仅 1～3 MB）。
-2. 研发工程师执行：`cbot_replay_cli --bag issue_9527.mcap --seek-before-fault 15s --groot-pub`。
-3. 工具校验 `git_commit_sha` 后，在毫秒级索引定位到故障前 15 秒最近的 `/cbot/checkpoint` 帧，调用 `brain.restoreFromCheckpoint()` **1 秒内还原完整内存现场**，随后按序单步喂入后续 `/cbot/events`，开发者可直接在 IDE 打断点观察变量、在 `Groot2` 查看行为树每拍跳变，或挂载 Linux `rr` 执行反向倒带（`reverse-next`）直达 Bug 根因！
+    User->>Mid: 下发作业指令 (cmd_id=101, 选区清扫/割草)
+    Mid->>Mid: Arbitrator 准入与前置校验 (电量/地图/无安规故障/非 OTA) -> 返回 Accepted
+    Mid->>Mid: HFSM: Standby -> Working，装配 SKU 行为树并启动 Tick
+    Mid->>HWA: 启动执行机构 (风机/刀盘/水泵)
+    Mid->>Algo: 下发区域作业目标 (action_id=42, epoch=3)
+
+    loop 活跃作业期
+        Algo-->>Mid: 上报进度摘要与已完成分区 -> 更新 TaskProgressSlice
+    end
+
+    HWA-->>Mid: 电量跌破 15% (或割草触发雨淋 / 扫地触发回洗阈值)
+    Mid->>Mid: Arbitrator 触发 P3 保护抢占 -> BT 单拍挂起并导出 TaskCheckpoint
+    Mid->>Flash: 异步请求 A/B 双槽原子落盘 TaskCheckpoint
+    Mid->>Algo: 取消当前作业 (42) 并下发返航归位目标 (action_id=43)
+    Mid->>HWA: 收起/停转刀盘与主刷，HFSM: Working -> Returning
+
+    HWA-->>Mid: 对桩触点接通 (on_dock_contact = true)
+    Mid->>Mid: HFSM: Returning -> TaskSuspended (锁定未完任务上下文)
+    Note over Mid: 期间若收到 OTA 或 P5 定时预约，Arbitrator 检出 TaskSuspended 自动 Reject/Queue，绝不劫持！
+
+    opt 扫地机中途回洗或集尘
+        Mid->>HWA: HFSM: TaskSuspended -> Maintenance -> 执行洗布/集尘后回 TaskSuspended
+    end
+
+    HWA-->>Mid: 电量充至续作阈值 (如 80%) 或避雨倒计时到期
+    Mid->>Mid: HFSM: TaskSuspended -> Working，从 TaskProgressSlice 恢复断点续作
+    Algo-->>Mid: 全部区域作业完成
+    Mid->>Mid: HFSM: Working -> Returning -> Standby，清除断点并归档本次作业记录
+```
+
+### 5.3 流程三：P0 物理安全抢占（MCU 硬件急停 + 中台锁存收敛）与算法崩溃自愈
+
+体现**双纵深安全防线**（MCU 硬件条件反射 `< 5ms` 兜底 + 中台快通道 `< 20ms` 状态收敛与安全解锁）及**算法独立进程崩溃防连坐自愈**：
+
+```mermaid
+sequenceDiagram
+    participant MCU as 外部 MCU (硬实时域)
+    participant HWA as HWA 层
+    participant Fast as io_rt_fast (SCHED_FIFO)
+    participant Brain as brain_strand (SCHED_FIFO 最高优)
+    participant Algo as 算法块 (独立进程)
+
+    rect rgb(255, 240, 240)
+        Note over MCU,Brain: 场景 A：物理安全红线触发 (如机身离地 / 倾翻 / 急停拍下)
+        MCU->>MCU: < 5ms 硬件条件反射：直接切断电机/刀盘 PWM 并置位 hw_estop_latched=true (epoch=7)
+        MCU->>HWA: UART/USB 急报安规与锁存帧
+        HWA->>Fast: 经实时快通道发送 ChassisTelemetry (不经 SCHED_OTHER 慢通道)
+        Fast->>Brain: 高优 SPSC 队列优先出队 (总延迟 < 20ms)
+        Brain->>Brain: Arbitrator P0 抢占 -> HFSM: Working -> EmergencyStop
+        Brain->>Brain: SafetyShield 裁剪本拍一切运动意图，ActionTracker 置 VetoedBySafety
+        Brain->>Algo: 通知取消当前导航规划
+        Brain->>HWA: 同步下发停机确认与告警灯效/语音
+        Note over MCU,Brain: 后续：传感器恢复正常 + 用户按下复位确认 -> Brain 发送 ClearSafetyLatch(epoch=7) 解锁
+    end
+
+    rect rgb(240, 248, 255)
+        Note over HWA,Algo: 场景 B：算法子进程异常崩溃 (Segfault / OOM / kill -9)
+        Algo--xFast: Watchdog 通过 pidfd / IPC EOF 毫秒级捕获进程退出 (不苦等 200ms 心跳)
+        Fast->>Brain: 快通道注入 ProcessHealth(Algo, CRASHED)
+        Brain->>Brain: Arbitrator P1 抢占 -> 挂起并保护断点，输出最高优停机意图
+        Brain->>HWA: < 20ms 内经 P0/P1 专用 TX 槽位下发底盘安全刹停
+        Note over MCU: 双重兜底：即便中台繁忙，MCU 底层 150~300ms 收不到速度帧亦自动刹停
+        Brain->>Algo: 触发 Watchdog 分级后台重启并恢复定位上下文 (连续 3 次失败则升格 Fault 报修)
+    end
+```
+
+### 5.4 流程四：多源并发指令仲裁与权威状态端云同源同步流程
+
+展示北向多入口（App、离线语音、物理按键、本地预约）并发冲击时，中台如何依靠**单线程全序入口 + 仲裁矩阵 + 权威黑板 `DirtyMask`** 杜绝并发乱序与端云脑裂：
+
+```mermaid
+flowchart LR
+    Src1["App / MQTT 指令\n(慢通道解析, 携带 cmd_id)"] --> Q_Slow["慢通道队列"]
+    Src2["实体按键 / 离线语音\n(快通道低延迟)"] --> Q_Fast["快通道队列"]
+    Src3["定时预约到期\n(WallClock + TimerWheel)"] --> Seq
+
+    Q_Fast -->|"优先出队"| Seq["brain_strand 入口定序\n分配单调 seq_id + 记 WAL"]
+    Q_Slow --> Seq
+
+    Seq --> Arb["CommandArbitrator\n1. 校验 cmd_id 防重复执行\n2. 按 P0~P5 裁决 抢占/排队/拒绝"]
+    Arb -->|"若被拒绝"| AckRej["输出 CommandAck(Rejected, ReasonCode)"]
+    Arb -->|"若被接纳"| Core["HFSM + BT + SafetyShield 演进"]
+
+    Core --> Commit["唯一权威黑板提交\n更新 DirtyMask 脏分域掩码"]
+    Commit --> Digest["生成唯一同源 StateDigestIntent"]
+    Digest --> Out1["IoT 云端影子 / App 增量推送"]
+    Digest --> Out2["机身灯效 / 语音 / 屏幕同步"]
+```
+
+### 5.5 流程五：离线本地定时预约与 OTA 业务准入编排流程
+
+体现 **100% 断网自治** 与 **系统基座（执行刷写）↔ 业务中台（准入裁决与编排）** 的清晰分工：
+
+```mermaid
+sequenceDiagram
+    participant Sys as SoC 系统基座 (OTA 服务 / RTC)
+    participant Mid as 端侧业务中台 (brain_strand)
+    participant HWA as HWA 层 (MCU / 基站)
+
+    rect rgb(245, 250, 240)
+        Note over Sys,Mid: 场景 A：家庭断网下的本地定时预约与 NTP 跳变防重
+        Sys->>Mid: 周期或校时事件注入 WallClockSync(utc_s, tz_offset, valid)
+        Mid->>Mid: 1Hz 逻辑节拍驱动 ScheduleEvaluator 比对 ClockWallSlice 与预约表
+        Mid->>Mid: 校验 last_fired_slot (防 NTP 回拨重跑) & 宽限窗 (防前跳半夜补跑)
+        Mid->>Mid: Arbitrator P5 准入校验 (仅 Standby + 无挂起任务 + 非 DND + 电量达标)
+        Mid->>Mid: 校验通过 -> 自动启动离线本地作业并持久化 last_fired_slot
+    end
+
+    rect rgb(252, 246, 235)
+        Note over Sys,HWA: 场景 B：OTA 升级准入裁决与多固件协同刷写
+        Sys->>Sys: 系统基座静默下载固件包并完成签名校验
+        Sys->>Mid: 发起 OTA 业务准入请求 (含手动触发或夜间静默窗口)
+        Mid->>Mid: Arbitrator 强校验：active_mode==Standby && on_dock && !hasSuspendedTask && soc>=阈值 && 无 P0/P1 故障
+        alt 准入拒绝
+            Mid-->>Sys: 返回拒绝原因码 (如作业中/电量不足/有未完续扫任务)
+        else 准入通过
+            Mid->>Mid: HFSM: Standby -> Upgrading，锁定全部运动与执行器意图，写入 OTA 追踪标志
+            Mid-->>Sys: 授权开始刷写 (按序编排：基站子固件 -> MCU 固件 -> SoC A/B 分区)
+            HWA-->>Mid: 实时回传 MCU 刷写进度 -> 经权威黑板同步至 App 与机身灯效
+            Sys-->>Mid: 全部刷写完成请求重启 (或某环节失败执行分区回滚)
+            Mid->>Mid: 原子落盘状态后进入重启 -> 下次冷启动由 Booting 核验并上报最终 OTA 结果
+        end
+    end
+```
 
 ---
 
-## 五、 量产级可靠性、系统治理与硬性验收红线
+## 六、 Simulation-First 三级仿真与秒级比特级确定性回放
 
-### 5.1 内存有界、Flash 磨损保护与掉电绝对安全
+### 6.1 零 `#ifdef SIM` 双轨时钟虚拟化
 
-1. **两阶段生命周期与零泄漏保证**：严格区分 `InitPhase`（完成配置解析、行为树节点注册、环形队列与 `SlabPool` 内存池一次性分配）与 `RunPhase`（核心事件循环禁止裸 `new/malloc`、禁止动态创建销毁线程与 FD），保障整机在充电座常驻待机数月 **RSS 内存曲线水平无爬升**。
-2. **Flash 寿命管控**：高频变化的任务进度与传感器统计仅驻留内存或 `/dev/shm`（RAMDisk）；仅在用户修改配置、产生任务断点（`Returning` 挂起）、任务完结结算或关机前触发真实 Flash 写入。
-3. **掉电原子持久化四步协议（`AtomicFileWriter`）**：针对电池耗尽关机、基站弹片接触不良瞬断或拔电源等恶劣工况，用户配置、定时排程、地图索引与 `TaskCheckpoint` 落盘必须强制执行：
+1. **封杀直接物理时间调用**：`core/` 目录严禁出现 `std::chrono::steady_clock::now()`、`system_clock::now()`、`gettimeofday()` 或 `sleep`。
+2. **逻辑定时器虚拟化（`DeterministicTimerWheel`）**：所有延时与周期逻辑全部注册在内核最小堆中：
+   * **真机模式**：`RealClockAdapter` 据堆顶到期时间配置 Linux `timerfd`，到期推送 `TimeElapsed`；
+   * **超倍速仿真模式**：`FastForwardClockAdapter` 在队列排空后**零物理等待**，直接将虚拟时钟拨快至最近到期时刻 `next_due_us` 并立即弹出事件，使真实世界 **24 小时** 的跨零点预约、充电等待与多轮续扫在数秒至数分钟内跑完。
+3. **墙上时钟仿真注入**：L2 仿真器可在指定逻辑时刻主动注入 `WallClockSync`（如模拟跨午夜、夏令时跳变、断网后 NTP 突然校偏 ±2 小时），实现预约与 DND 边界的 100% 确定性覆盖。
+
+### 6.2 三级闭环仿真（SIL）工程装配矩阵
+
+同一份 `libcbot_core.a` 静态库分别装配三组 `adapters/` 构建完整质量防线：
+
+| 仿真层级 | 可执行目标 | 时钟注入 | 外部端口适配器注入 | 核心工程用途与执行频次 |
+| :--- | :--- | :--- | :--- | :--- |
+| **L1 开环事件回放 (LogSim)** | `cbot_replay_cli` | `ReplayTraceClock` | `AssertionStubPorts`（只断言不外发） | **每次本地排障 / PR 必跑**：毫秒级回灌现场 `.mcap` 与 **Checkpoint 等价性断言** |
+| **L2 轻量 2D 超倍速闭环 (Fast SIL)** | `cbot_fast_sil_runner` | `FastForwardClock` (10x～100x) | `Sim2DWorldPorts`（轻量运动学、耗电、水箱、MCU 锁存与故障注入） | **每次 Git 提交 CI 门禁必跑**：5 分钟内跑通等效 24h 数百个复合异常用例 |
+| **L3 高保真全栈 3D 闭环 (3D SIL)** | `cbot_mid_daemon` + `sim_3d_bridge` | `SimSyncClock`（同步 `/clock`） | `Gazebo / Isaac Sim Bridge`（对接真实算法块进程） | **每日夜间构建 / 发版前联调**：验证草地打滑、泳池水动力学爬壁与动态避障耦合 |
+
+### 6.3 `Checkpoint + Event WAL` 黑匣子与 3 秒秒级复现
+
+1. **紧凑二进制流结构（兼容 MCAP）**：内存维护 8MB～16MB 固定环形缓冲区，包含三条标准通道：
+   * `/cbot/meta`：固件 `git_commit_sha`、`CapabilityProfile` 哈希指纹、初始随机种子与 Schema 版本；
+   * `/cbot/checkpoint`：每 **30 秒** 或每次 HFSM 模态跳变后（**在 `commitStep()` 之后写入**）保存一帧完整 `KernelState` 镜像（约 12KB～24KB，涵盖黑板、HFSM、BT 游标表、ActionTracker、TimerWheel 与仲裁队列）；
+   * `/cbot/events`：定序后连续 `EventEnvelope` 增量流（单帧 32～128 字节）。
+2. **落盘限流与隐私脱敏**：遇到 `Fault` 或用户触发上传时，`io_persist_bg` 将环形缓冲快照压缩（`zstd/lz4`）为 1～3MB `.mcap` 落盘；强制执行**存储配额与频率限流**（如单小时最多落盘 6 次、目录循环配额 ≤ 50MB，防止故障死循环磨爆 Flash），上传云端前自动剥离 `UserCommand` 中的敏感字段（Wi-Fi 凭证、家庭坐标与房间隐私文本）。
+3. **3 秒复现与 Checkpoint 等价性 CI 守卫**：
+   * 研发执行 `cbot_replay_cli --bag issue_9527.mcap --seek-before-fault 15s --groot-pub`，工具校验版本指纹后定位最近 Checkpoint，**1 秒内还原完整 `KernelState`** 并逐事件重演（可挂载 Linux `rr` 执行 `reverse-continue` 倒带排障）；
+   * CI 强制运行 **Checkpoint 等价性测试**：验证“从开机连续跑至时刻 T”与“从时刻 T/2 的 Checkpoint 恢复再回放至 T”每一步输出意图与黑板 CRC **100% 比特级一致**。
+
+---
+
+## 七、 量产级可靠性治理与 CI 六大硬性验收红线
+
+### 7.1 内存有界、Flash 磨损保护与 A/B 双槽掉电原子落盘
+
+1. **两阶段生命周期与零分配守卫**：严格区分 `InitPhase`（完成配置解析、BT 静态拓扑装载与全部对象池/环形队列预分配）与 `RunPhase`（`brain_strand` 禁止裸 `new/malloc`、禁止动态启停线程与打开 FD）；单测阶段通过自定义全局 `operator new` 钩子自动守卫 `stepOneEvent` 零堆分配。
+2. **Flash 寿命管控**：高频进度与遥测仅驻留内存或 `/dev/shm`；仅在用户改配、任务挂起落盘断点、任务完结结算或关机前写入持久化介质。
+3. **A/B 双槽 Ping-Pong 掉电原子持久化协议（`ABSlotAtomicWriter`）**：
+   彻底规避传统硬链接/多步 `rename` 的目录元数据掉电窗口，核心配置、定时排程、地图索引与 `TaskCheckpoint` 强制采用双槽文件（`<name>.slot0` 与 `<name>.slot1`）：
    ```text
-   Step 1: 写入同目录临时文件 <name>.tmp（结构：Magic + SchemaVer + Length + Payload + CRC32）
-   Step 2: 调用 fsync(fd_tmp) 强制刷入物理存储介质并 close(fd_tmp)
-   Step 3: 若旧正式文件 <name>.dat 存在且校验有效，硬链接/备份为 <name>.bak，随后执行 POSIX 原子 rename("<name>.tmp", "<name>.dat")
-   Step 4: 打开父目录 fd 执行 fsync(fd_dir) 确保目录项元数据落盘
-   （启动读取时若 .dat CRC 校验失败，自动无缝回退加载 .bak 并上报自愈埋点，杜绝配置清空或变砖）
+   文件布局：[Magic | SchemaVer | GenSeq (单调递增 uint64) | PayloadLen | Payload | CRC32]
+   写入流程：
+     Step 1: 永远只写入较旧的那个槽位（绝不触碰当前已验证有效的最新槽位！）
+     Step 2: 写满后调用 fsync(fd_target_slot) 并关闭，确保数据与文件元数据落盘
+     Step 3: 若为首次创建槽位文件，对父目录执行 fsync(fd_dir)
+   读取与兼容流程：
+     开机同时校验 slot0 与 slot1 的 Magic 与 CRC32，择优选取有效且 GenSeq 更大者；
+     若 SchemaVer 低于当前固件，执行向前兼容迁移器；若 OTA 回滚降级遇到高版本字段，按保留未知字段/安全默认策略无损降级。
    ```
 
-### 5.2 断网自治、进程自愈、OTA 准入与工厂产测治理
+### 7.2 断网自治、双向看门狗与工厂产测治理
 
-* **100% 离线断网自治**：家庭路由器断电或户外 4G 无信号时，本地按键、离线语音、本地定时预约（由端侧 RTC + 中台调度驱动）、全套清扫/割草/泳池作业、回充及基站自清洁必须 **100% 正常闭环运作**；网络恢复后基于脏状态版本号与离线作业账本自动增量补传。
-* **多进程看门狗与分级自愈**：`WatchdogSupervisor` 每 200ms 检测 SLAM、视觉、规划进程及 MCU 桥接心跳。一旦发现某算法子进程 Crash 或僵死，中台在 **< 20ms 内**先向 `IChassisPort` 下发安全刹停与关闭工作电机指令，随后尝试后台重启该子进程并恢复上下文（连续 3 次拉起失败再正式升格为持久 `Fault` 模态报修）。
-* **OTA 业务准入与协同编排**：系统层负责下载验签与分区写入，但**能否开始升级必须由中台 `CommandArbitrator` 准入裁决**（强制校验：非作业/非自清洁态、稳定在桩充电、电量 ≥ 安全阈值如 30%、无 P0/P1 硬件险情），升级期间锁定运动输出并协调主控、MCU、基站子固件按序刷写与失败回滚。
-* **原生内置工厂产测模态（`FactoryTest`）**：仅在启动期握手机械治具密钥后可进入该独立模态，临时旁路常规导航状态树，开放单点硬件直控诊断指令（单轮正反转、单颗悬崖/超声读值、基站水泵气密测试、水下深度计标定），确保产线测试代码与量产固件同源维护。
+* **100% 断网离线自治**：外网中断时本地按键、离线语音、本地定时预约（`ClockWallSlice` 驱动）、完整清扫/割草/洗池、回充与维护自洁全部闭环运行，连网后按脏版本号与离线记录增量补传。
+* **双向多级看门狗体系**：
+  * **中台监控下游**：对算法块与 HWA 采用 **`pidfd`/IPC EOF 瞬时崩溃感知（< 5ms 触发，< 20ms 完成刹停）** + **200ms 周期心跳监测（兜底进程死锁僵死）**，结合分级重启自愈（连续失败 3 次升格 `Fault`）；
+  * **底层与系统监控中台**：外部 MCU 侧内置 **150～300ms 速度指令失联看门狗**（中台或导航僵死时底盘自主刹停）；SoC 侧启用硬件看门狗 `/dev/watchdog` 与系统 `init/systemd` 守护 `cbot_mid_daemon` 异常自拉起。
+* **原生内置工厂产测模态（`FactoryTest`）**：仅启动期握手机械治具密钥后进入，旁路常规任务树与消费级 P0 跳转，支持单点执行器驱动、悬崖/离地/超声逐颗标定与气密/深度计校验，量产固件与产测代码 100% 同源。
 
-### 5.3 架构落地六大硬性验收标准（CI 自动化门禁指标）
+### 7.3 架构落地六大硬性验收标准（CI 自动化门禁）
 
-以下指标直接转化为仓库 CI 静态扫描与自动化压测门禁，任一不达标禁止合入 `main` 主干：
+以下六条指标直接转化为仓库 CI 静态扫描与自动化压测门禁，任一不达标禁止合入主干：
 
 | 验收维度 | 硬性可量化工程验收指标 |
 | :--- | :--- |
-| **1. 纯净边界隔离** | 静态扫描 `core/` 目录：包含 `sys/socket.h`、`termios.h`、硬件厂商 SDK 头文件及 `#ifdef SIM` 条件宏的代码行数为 **0**；直接调用系统物理时钟与 `sleep` 函数的行数为 **0**。 |
-| **2. 零穿透 SKU 扩展** | 新增一款衍生机型（如裁剪机械臂或切换单/双刀盘），仅允许新增/修改 `profiles/` 配置与专用适配器，`core/` 与 `runtime/` 目录代码改动行数为 **0**。 |
-| **3. 毫秒级安全抢占** | 在 CPU 80% 满载压测及弱网超时重连背景下，注入 P0 离地/急停/悬崖事件至 `IChassisPort` 收到停机指令的 P99 端到端延迟 **< 20ms**；同步回调重入次数为 **0**。 |
-| **4. 超倍速 SIL 效率** | 在标准 4 核 CI 容器中，通过 L2 超倍速闭环仿真在 **5 分钟内** 100% 通过等效真实世界 **24 小时** 的复合异常回归用例集。 |
-| **5. 秒级比特级回放** | 任意抓取的 `.mcap` 现场黑匣子包，在 PC 端从最近 Checkpoint 恢复现场耗时 **< 3 秒**，重演产出的每一步模态跳转、意图序列及黑板终态 CRC 与真机 **100% 一致**。 |
-| **6. 长稳与断电容错** | 7×24h 极限压力循环下进程 RSS 内存零持续爬升、FD 句柄零泄漏；执行随机 `kill -9` 强杀算法子进程与随机掉电模拟 **500 次**，中台均安全刹停或自愈，持久化文件损坏率为 **0**。 |
+| **1. 纯净边界与零堆分配** | 静态扫描 `core/` 目录：包含 `sys/socket.h`、`termios.h`、硬件厂商 SDK 头文件、`#ifdef SIM` 宏及直接物理时钟/`sleep` 调用的代码行数为 **0**；`stepOneEvent` 运行期 `operator new` 触发次数为 **0**。 |
+| **2. 零穿透 SKU 扩展** | 新增一款衍生机型（如裁剪机械臂或切换单/双刀盘），仅允许增改 `profiles/` 配置与 HWA 侧机型映射，`core/` 与 `runtime/` 代码改动行数为 **0**。 |
+| **3. 毫秒级安全抢占与防阻塞** | 在 CPU 80% 满载、慢通道持续涌入大体积 JSON 及弱网重连背景下，P0 硬件事件经快通道至 `IHwaServicePort` 发出停机确认的 P99 端到端延迟 **< 20ms**；同步回调重入次数为 **0**。 |
+| **4. 超倍速 SIL 效率** | 在标准 4 核 CI 容器中，通过 L2 超倍速闭环仿真在 **5 分钟内** 100% 通过等效真实世界 **24 小时** 的复合异常回归集（含断网、跨零点、NTP 跳变、低电续扫与离地抢占）。 |
+| **5. 秒级比特级回放与等价性** | 任意 `.mcap` 现场黑匣子包在 PC 端从最近 Checkpoint 恢复耗时 **< 3 秒**；CI **Checkpoint 等价性测试** 100% 通过（任意切点恢复回放与连续运行终态及意图序列 **100% 比特级一致**）。 |
+| **6. 长稳与断电混沌容错** | 7×24h 压测 RSS 内存零持续爬升、FD 句柄零泄漏；执行随机 `kill -9` 强杀算法子进程与随机掉电模拟 **500 次**，中台均安全刹停或自愈，A/B 双槽持久化文件损坏率为 **0**。 |
