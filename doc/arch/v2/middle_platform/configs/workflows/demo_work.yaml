@@ -1,0 +1,12 @@
+# Minimal autonomous workflow example for V2 SimpleYamlWorkflowRunner.
+name: demo_work
+steps:
+  - action: pre_check
+    timeout_ms: 1000
+    max_retries: 1
+  - action: dummy_undock
+    timeout_ms: 2000
+    max_retries: 0
+  - action: dummy_mow
+    timeout_ms: 3000
+    max_retries: 1

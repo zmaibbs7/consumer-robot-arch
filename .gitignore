@@ -6,6 +6,7 @@
 
 # Build artifacts
 build/
+build_make/
 out/
 cmake-build-*/
 install/
@@ -15,5 +16,5 @@ log/
 *.mcap
 *.wal
 *.bag
-core
-core.*
+*.core
+core.[0-9]*

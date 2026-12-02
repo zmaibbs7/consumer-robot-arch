@@ -1,0 +1,5 @@
+# Example derived SKU inheriting mower_base.yaml and overriding fields.
+extends: mower_base.yaml
+sku_id: mower_demo_rtk
+low_battery_dock_pct: 20
+default_workflow: demo_work.yaml

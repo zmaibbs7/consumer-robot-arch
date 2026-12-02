@@ -1,0 +1,11 @@
+# Base capability profile shared by mower SKUs.
+sku_id: mower_base
+category: mower
+has_rtk: true
+has_gnss: true
+has_4g: true
+has_ble: true
+has_rain_sensor: true
+low_battery_dock_pct: 15
+lease_ttl_ms: 300
+default_workflow: demo_work.yaml
