@@ -35,7 +35,6 @@ TEST(TickWatchdogSmokeTest, TickBudgetDoneQueueAndYamlInheritance) {
     const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
                                 std::chrono::steady_clock::now() - t0)
                                 .count();
-    // CI watchdog threshold: each core tick must stay far below 20ms (20,000us).
     EXPECT_LT(elapsed_us, 5000);
 
     completed += pool.DrainCompleted().size();
@@ -46,17 +45,16 @@ TEST(TickWatchdogSmokeTest, TickBudgetDoneQueueAndYamlInheritance) {
   }
   EXPECT_EQ(completed, 2u);
 
-  // Verify product YAML inheritance using real yaml-cpp inside container.
   const std::string cfg_dir = CBOT_TEST_CONFIG_DIR;
   auto cfg = base::ConfigLoader::LoadProductYaml(cfg_dir + "/products/mower_demo.yaml");
-  ASSERT_TRUE(cfg.ok()) << cfg.message();
-  EXPECT_EQ(cfg.value().sku_id, "mower_demo_rtk");
-  EXPECT_TRUE(cfg.value().has_rtk);
-  EXPECT_TRUE(cfg.value().has_4g);
-  EXPECT_EQ(cfg.value().low_battery_dock_pct, 20);  // overridden from mower_base.yaml (15)
+  ASSERT_TRUE(cfg.has_value()) << cfg.error().message;
+  EXPECT_EQ(cfg->sku_id, "mower_demo_rtk");
+  EXPECT_TRUE(cfg->has_rtk);
+  EXPECT_TRUE(cfg->has_4g);
+  EXPECT_EQ(cfg->low_battery_dock_pct, 20);
 
-  auto wf = base::ConfigLoader::LoadWorkflowYaml(cfg_dir + "/workflows/" + cfg.value().default_workflow);
-  ASSERT_TRUE(wf.ok()) << wf.message();
-  EXPECT_EQ(wf.value().name, "demo_work");
-  EXPECT_EQ(wf.value().steps.size(), 3u);
+  auto wf = base::ConfigLoader::LoadWorkflowYaml(cfg_dir + "/workflows/" + cfg->default_workflow);
+  ASSERT_TRUE(wf.has_value()) << wf.error().message;
+  EXPECT_EQ(wf->name, "demo_work");
+  EXPECT_EQ(wf->steps.size(), 3u);
 }

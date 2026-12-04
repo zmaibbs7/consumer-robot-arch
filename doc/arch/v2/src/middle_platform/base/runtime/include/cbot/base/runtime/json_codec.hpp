@@ -2,31 +2,32 @@
 
 #include <string>
 
-#include "cbot/base/utils/error_code.hpp"
-
-#if defined(CBOT_HAS_NLOHMANN_JSON)
 #include <nlohmann/json.hpp>
-#endif
+
+#include "cbot/base/utils/error_code.hpp"
 
 namespace cbot::base {
 
-// Thin JSON wrapper placeholder in base/runtime (backed by nlohmann/json in full builds).
+using Json = nlohmann::json;
+
+// JSON helper facade backed by vendored nlohmann/json v3.11.3.
 class JsonCodec {
  public:
-  static Result<std::string> ValidateRawJson(const std::string& raw) {
-#if defined(CBOT_HAS_NLOHMANN_JSON)
+  static Result<Json> Parse(const std::string& raw);
+  static Result<std::string> ValidateRawJson(const std::string& raw);
+  static Result<Json> LoadFile(const std::string& path);
+  static Result<void> SaveFileAtomic(const std::string& path, const Json& value, int indent = 2);
+
+  template <typename T>
+  static T GetOr(const Json& obj, const std::string& key, T default_val) {
+    if (!obj.is_object() || !obj.contains(key) || obj.at(key).is_null()) {
+      return default_val;
+    }
     try {
-      auto parsed = nlohmann::json::parse(raw);
-      return Result<std::string>::Ok(parsed.dump());
-    } catch (const std::exception& e) {
-      return Result<std::string>::Err(ErrorCode::kConfigParseFailed, e.what());
+      return obj.at(key).get<T>();
+    } catch (...) {
+      return default_val;
     }
-#else
-    if (raw.empty() || (raw.front() != '{' && raw.front() != '[')) {
-      return Result<std::string>::Err(ErrorCode::kConfigParseFailed, "Invalid JSON payload");
-    }
-    return Result<std::string>::Ok(raw);
-#endif
   }
 };
 

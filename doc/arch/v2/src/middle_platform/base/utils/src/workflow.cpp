@@ -11,14 +11,14 @@ void SimpleYamlWorkflowRunner::RegisterAction(const std::string& name, ActionFn 
 Result<void> SimpleYamlWorkflowRunner::Load(const WorkflowSpec& spec) {
   for (const auto& step : spec.steps) {
     if (registry_.find(step.action) == registry_.end()) {
-      return Result<void>::Err(ErrorCode::kActionNotRegistered,
-                               "Unregistered workflow action: " + step.action);
+      return Err(ErrorCode::kActionNotRegistered,
+                 "Unregistered workflow action: " + step.action);
     }
   }
   spec_ = spec;
   loaded_ = true;
   Reset();
-  return Result<void>::Ok();
+  return Ok();
 }
 
 void SimpleYamlWorkflowRunner::Reset() {
@@ -44,7 +44,7 @@ ActionStatus SimpleYamlWorkflowRunner::Tick(const IClock& clock) {
   }
 
   if (step.timeout_ms > 0 && (now_ms - step_start_ms_) >= step.timeout_ms) {
-    CBOT_LOG_WARN("workflow", "step '" << step.action << "' timed out");
+    CBOT_LOG_WARN("workflow", "step '{}' timed out ({}ms)", step.action, step.timeout_ms);
     if (current_retries_ < step.max_retries) {
       ++current_retries_;
       step_started_ = false;
@@ -69,7 +69,6 @@ ActionStatus SimpleYamlWorkflowRunner::Tick(const IClock& clock) {
     return (current_step_ >= spec_.steps.size()) ? ActionStatus::kSuccess : ActionStatus::kRunning;
   }
 
-  // ActionStatus::kFailure
   if (current_retries_ < step.max_retries) {
     ++current_retries_;
     step_started_ = false;

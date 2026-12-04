@@ -14,7 +14,6 @@ TEST(CoreEngineTest, WorkflowRetrySafetyVetoAndArbitration) {
   FakeClock clock(1000);
   BrainEngine engine(clock, 300);
 
-  // 1. Test SimpleYamlWorkflowRunner with retry + success.
   SimpleYamlWorkflowRunner runner;
   int flaky_calls = 0;
   runner.RegisterAction("step_a", []() { return ActionStatus::kSuccess; });
@@ -37,7 +36,7 @@ TEST(CoreEngineTest, WorkflowRetrySafetyVetoAndArbitration) {
       {"step_a", 1000, 0},
       {"step_b", 1000, 1},
   };
-  ASSERT_TRUE(runner.Load(spec).ok());
+  ASSERT_TRUE(runner.Load(spec).has_value());
   engine.SetWorkflowRunner(&runner);
 
   std::vector<OutputIntent> last_flushed;
@@ -45,7 +44,8 @@ TEST(CoreEngineTest, WorkflowRetrySafetyVetoAndArbitration) {
     last_flushed = intents;
   });
 
-  ASSERT_TRUE(engine.SubmitCommand({1, CommandPriority::kP4RemoteUser, CommandKind::kStartWork}).ok());
+  ASSERT_TRUE(
+      engine.SubmitCommand({1, CommandPriority::kP4RemoteUser, CommandKind::kStartWork}).has_value());
   EXPECT_EQ(engine.State().task.top_state, TopState::kWorking);
   EXPECT_EQ(engine.State().task.control_mode, MotionControlMode::kNavCtrl);
 
@@ -58,7 +58,6 @@ TEST(CoreEngineTest, WorkflowRetrySafetyVetoAndArbitration) {
   EXPECT_EQ(engine.State().task.top_state, TopState::kStandby);
   EXPECT_EQ(engine.State().task.control_mode, MotionControlMode::kIdle);
 
-  // 2. Test orthogonal SafetyShield vetoes blade-enable when lifted/estop.
   engine.MutableState().safety.lifted = true;
   OutputIntent unsafe_blade;
   unsafe_blade.kind = IntentKind::kSetBladeEnable;
@@ -80,12 +79,12 @@ TEST(CoreEngineTest, WorkflowRetrySafetyVetoAndArbitration) {
   }
   EXPECT_TRUE(blade_forced_off);
 
-  // 3. Arbitrator rejects work while in EmergencyStop, allows reset once safe.
   auto rej = engine.SubmitCommand({2, CommandPriority::kP4RemoteUser, CommandKind::kStartWork});
-  EXPECT_FALSE(rej.ok());
-  EXPECT_EQ(rej.code(), ErrorCode::kRejectedByArbitrator);
+  ASSERT_FALSE(rej.has_value());
+  EXPECT_EQ(rej.error().code, ErrorCode::kRejectedByArbitrator);
 
   engine.MutableState().safety.lifted = false;
-  EXPECT_TRUE(engine.SubmitCommand({3, CommandPriority::kP2LocalButton, CommandKind::kResetEstop}).ok());
+  EXPECT_TRUE(
+      engine.SubmitCommand({3, CommandPriority::kP2LocalButton, CommandKind::kResetEstop}).has_value());
   EXPECT_EQ(engine.State().task.top_state, TopState::kStandby);
 }

@@ -14,48 +14,46 @@ find_package(cbot_msgs REQUIRED)
 find_package(Threads REQUIRED)
 find_package(spdlog REQUIRED)
 find_package(yaml-cpp REQUIRED)
-find_package(nlohmann_json QUIET)
-find_package(cpr QUIET)
+find_package(OpenSSL REQUIRED)
 
 # ---------------------------------------------------------------------------
-# 1. base_utils: pure C++17 utilities (NO network, NO thread pool, NO rclcpp)
+# 1. base_utils: pure C++17 utilities (spdlog, magic_enum, tl::expected, clock, HFSM, workflow)
+#    STRICTLY zero network, zero thread pool, zero rclcpp!
 # ---------------------------------------------------------------------------
 add_library(cbot_base_utils STATIC
   base/utils/src/workflow.cpp
 )
 target_include_directories(cbot_base_utils PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/base/utils/include"
+)
+target_include_directories(cbot_base_utils SYSTEM PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/base/third_party"
 )
 target_compile_options(cbot_base_utils PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(cbot_base_utils PUBLIC spdlog::spdlog)
-target_compile_definitions(cbot_base_utils PUBLIC CBOT_HAS_SPDLOG=1)
 
 # ---------------------------------------------------------------------------
-# 2. base_runtime: ThreadPool+DoneQueue, YAML (yaml-cpp), JSON, HTTP(cpr)
+# 2. base_runtime: BS::thread_pool+DoneQueue, nlohmann/json, yaml-cpp, cpp-httplib+OpenSSL, AtomicFile
 # ---------------------------------------------------------------------------
 add_library(cbot_base_runtime STATIC
   base/runtime/src/thread_pool.cpp
+  base/runtime/src/atomic_file.cpp
+  base/runtime/src/json_codec.cpp
   base/runtime/src/config_loader.cpp
+  base/runtime/src/http_client.cpp
 )
 target_include_directories(cbot_base_runtime PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/base/runtime/include"
 )
 target_compile_options(cbot_base_runtime PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(cbot_base_runtime PUBLIC CPPHTTPLIB_OPENSSL_SUPPORT=1)
 target_link_libraries(cbot_base_runtime PUBLIC
   cbot_base_utils
   yaml-cpp
+  OpenSSL::SSL
+  OpenSSL::Crypto
   Threads::Threads
 )
-target_compile_definitions(cbot_base_runtime PUBLIC CBOT_HAS_YAML_CPP=1)
-if(nlohmann_json_FOUND)
-  target_link_libraries(cbot_base_runtime PUBLIC nlohmann_json::nlohmann_json)
-  target_compile_definitions(cbot_base_runtime PUBLIC CBOT_HAS_NLOHMANN_JSON=1)
-endif()
-if(cpr_FOUND)
-  target_link_libraries(cbot_base_runtime PUBLIC cpr::cpr)
-  target_compile_definitions(cbot_base_runtime PUBLIC CBOT_HAS_CPR=1)
-endif()
 
 # ---------------------------------------------------------------------------
 # 3. cbot_core: pure middle-platform engine (MUST ONLY link cbot_base_utils!)
@@ -142,10 +140,20 @@ install(DIRECTORY configs
 )
 
 # ---------------------------------------------------------------------------
-# 6. ROS 2 GTest unit & smoke tests (colcon test)
+# 6. ROS 2 GTest suites (colcon test)
 # ---------------------------------------------------------------------------
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+
+  # Base library comprehensive unit tests (utils + runtime + live local HTTP test).
+  ament_add_gtest(test_base tests/unit/test_base.cpp)
+  if(TARGET test_base)
+    target_compile_options(test_base PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_base PRIVATE
+      CBOT_TEST_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/configs"
+    )
+    target_link_libraries(test_base cbot_base_runtime)
+  endif()
 
   # Pure cbot_core unit test: links ONLY cbot_core (proves zero rclcpp / base_runtime coupling!)
   ament_add_gtest(test_core_engine tests/unit/test_core_engine.cpp)

@@ -65,24 +65,24 @@ class MiddlePlatformNode : public rclcpp::Node {
     auto product_res = cbot::base::ConfigLoader::LoadProductYaml(
         config_dir + "/products/" + product_file);
     if (!product_res) {
-      throw std::runtime_error("Failed to load product YAML: " + product_res.message());
+      throw std::runtime_error("Failed to load product YAML: " + product_res.error().message);
     }
-    product_ = product_res.value();
-    CBOT_LOG_INFO("app", "Loaded SKU=" << product_.sku_id << " category=" << product_.category
-                                       << " low_bat=" << product_.low_battery_dock_pct
-                                       << "% lease_ttl=" << product_.lease_ttl_ms << "ms");
+    product_ = *product_res;
+    CBOT_LOG_INFO("app", "Loaded SKU={} category={} low_bat={}% lease_ttl={}ms",
+                  product_.sku_id, product_.category, product_.low_battery_dock_pct,
+                  product_.lease_ttl_ms);
 
     engine_ = std::make_unique<cbot::core::BrainEngine>(clock_, product_.lease_ttl_ms);
 
     auto wf_res = cbot::base::ConfigLoader::LoadWorkflowYaml(
         config_dir + "/workflows/" + product_.default_workflow);
     if (!wf_res) {
-      throw std::runtime_error("Failed to load workflow YAML: " + wf_res.message());
+      throw std::runtime_error("Failed to load workflow YAML: " + wf_res.error().message);
     }
     cbot::biz::RegisterDemoActions(wf_runner_, *engine_);
-    auto load_res = wf_runner_.Load(wf_res.value());
+    auto load_res = wf_runner_.Load(*wf_res);
     if (!load_res) {
-      throw std::runtime_error("Workflow validation failed: " + load_res.message());
+      throw std::runtime_error("Workflow validation failed: " + load_res.error().message);
     }
     engine_->SetWorkflowRunner(&wf_runner_);
 
@@ -128,7 +128,7 @@ class MiddlePlatformNode : public rclcpp::Node {
         std::chrono::milliseconds(20),
         [this]() {
           for (const auto& done : bg_pool_.DrainCompleted()) {
-            CBOT_LOG_INFO("app", "bg done: " << done.task_tag << " -> " << done.detail);
+            CBOT_LOG_INFO("app", "bg done: {} -> {}", done.task_tag, done.detail);
           }
           engine_->TickOnce();
           top_states_.SyncTo(engine_->State().task.top_state);
@@ -148,8 +148,7 @@ class MiddlePlatformNode : public rclcpp::Node {
         },
         main_group_);
 
-    CBOT_LOG_INFO("app", "middle_platform_node initialized (engine=" << wf_runner_.EngineName()
-                                                                    << ")");
+    CBOT_LOG_INFO("app", "middle_platform_node initialized (engine={})", wf_runner_.EngineName());
   }
 
  private:

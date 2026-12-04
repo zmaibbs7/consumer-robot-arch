@@ -4,37 +4,33 @@
 
 #include "cbot/base/utils/error_code.hpp"
 
-#if defined(CBOT_HAS_CPR)
-#include <cpr/cpr.h>
-#endif
-
 namespace cbot::base {
 
 struct HttpResponse {
-  long status_code{0};
+  int status_code{0};
   std::string body;
 };
 
-// Thin HTTP client placeholder in base/runtime (backed by cpr/libcurl in full builds).
-// Used exclusively by services/cloud_sync inside BackgroundPool.
+struct HttpOptions {
+  int connect_timeout_sec{3};
+  int read_timeout_sec{5};
+  int write_timeout_sec{5};
+  bool verify_ssl{true};
+};
+
+// Lightweight HTTP/HTTPS client backed by vendored yhirose/cpp-httplib v0.18.3 + OpenSSL.
+// Header intentionally hides httplib.h to keep downstream compile times fast.
+// Intended for BackgroundPool (services/cloud_sync); NEVER call on main_ros_thread.
 class HttpClient {
  public:
-  static Result<HttpResponse> PostJson(const std::string& url, const std::string& body) {
-#if defined(CBOT_HAS_CPR)
-    auto r = cpr::Post(cpr::Url{url},
-                       cpr::Header{{"Content-Type", "application/json"}},
-                       cpr::Body{body},
-                       cpr::Timeout{5000});
-    if (r.error) {
-      return Result<HttpResponse>::Err(ErrorCode::kTransportUnavailable, r.error.message);
-    }
-    return Result<HttpResponse>::Ok(HttpResponse{r.status_code, r.text});
-#else
-    (void)url;
-    (void)body;
-    return Result<HttpResponse>::Ok(HttpResponse{200, "{\"ok\":true}"});
-#endif
-  }
+  static Result<HttpResponse> Get(const std::string& base_url,
+                                  const std::string& path,
+                                  const HttpOptions& opts = {});
+
+  static Result<HttpResponse> PostJson(const std::string& base_url,
+                                       const std::string& path,
+                                       const std::string& json_body,
+                                       const HttpOptions& opts = {});
 };
 
 }  // namespace cbot::base

@@ -14,6 +14,7 @@
   <depend>cbot_msgs</depend>
   <depend>spdlog</depend>
   <depend>yaml-cpp</depend>
+  <depend>openssl</depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
 

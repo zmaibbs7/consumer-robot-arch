@@ -12,23 +12,26 @@
 
 | 能力 | 推荐方案（C++17） | 选型理由 | V2 骨架落地方式 |
 | :--- | :--- | :--- | :--- |
-| **日志** | 极薄宏封装 + 底层 **`spdlog`（异步 + 滚动文件）** | ROS 2 环境自带 `libspdlog`/`libfmt`，零新增依赖；避开 `RCLCPP_INFO` 的 `printf` 风险、同步写盘卡主循环及不自动切分撑爆 Flash 的问题，同时不让 `core/` 绑定 `rclcpp` 头文件 | `base/utils/include/cbot/base/utils/log.hpp`（检测到 `spdlog` 自动启用异步滚动，零依赖环境自动降级为线程安全标准输出） |
-| **枚举反射** | **`magic_enum`**（单头文件） | `magic_enum::enum_name(state)` 自动转字符串，写状态机日志零样板代码 | 接入指南见 `base/third_party/README.md` |
-| **错误码与返回值** | **`tl::expected`**（或极简 `Result<T>`） | 统一错误码分段（配置/硬件/仲裁/动作），杜绝模糊 `-1/-2` 与忽略错误 | `base/utils/include/cbot/base/utils/error_code.hpp` 内置零依赖 `Result<T>` |
-| **时钟抽象** | 极薄 **`IClock`** 接口 | 业务层统一取时间，不混用 `steady_clock` / `time()`；ROS 2 真机/仿真接 `node->now()`，零成本兼容 `use_sim_time` | `base/utils/include/cbot/base/utils/clock.hpp` |
-| **顶层状态机** | **自研极简 HFSM（~150 行）** | 顶层大状态仅十余个，清晰基类/枚举驱动最易读易断点，避开 `Boost.SML` 等复杂模板库 | `base/utils/include/cbot/base/utils/hfsm.hpp` |
+| **日志** | 极薄宏封装 + 底层 **`spdlog` (`1.9.2`) + `fmt` (`8.1.1`)**（容器系统库） | ROS 2 环境自带 `libspdlog`/`libfmt`，零新增依赖；避开 `RCLCPP_INFO` 的 `printf` 风险、同步写盘卡主循环及不自动切分撑爆 Flash 的问题，同时不让 `core/` 绑定 `rclcpp` 头文件 | `base/utils/include/cbot/base/utils/log.hpp`（异步 + 滚动文件 sink，`fmt` 语法） |
+| **枚举反射** | **`magic_enum` (`v0.9.7`)**（单头文件，已拷贝） | `EnumName(state)` 自动转字符串，写状态机日志零样板代码（68KB） | `base/utils/include/cbot/base/utils/enum_utils.hpp` |
+| **错误码与返回值** | **`tl::expected` (`v1.1.0`)**（单头文件，已拷贝） | C++17 版 `std::expected`（`Result<T>`），统一错误码分段，杜绝模糊 `-1/-2`（100KB） | `base/utils/include/cbot/base/utils/error_code.hpp` |
+| **时钟抽象** | 极薄 **`IClock` + `DeadlineTimer`** | 业务层统一取时间，不混用 `steady_clock` / `time()`；ROS 2 真机/仿真接 `node->now()`，零成本兼容 `use_sim_time` | `base/utils/include/cbot/base/utils/clock.hpp` |
+| **顶层状态机** | **自研极简 HFSM（~60 行）** | 顶层大状态仅十余个，结合 `magic_enum` 自动记录状态跃迁日志，避开 `Boost.SML` 等复杂模板库 | `base/utils/include/cbot/base/utils/hfsm.hpp` |
 | **Workflow 编排** | **V2 首选：自研极简 YAML 编排器**（并预留 `BehaviorTree.CPP v4` 接入接口） | 详见下方第四章对比与双引擎接口设计 | `base/utils/include/cbot/base/utils/workflow.hpp` |
 
 ### 1.2 `base/runtime/` 选型清单
 
 | 能力 | 推荐方案（C++17） | 选型理由 | 明确不引入项 |
 | :--- | :--- | :--- | :--- |
-| **JSON** | **`nlohmann/json`**（单头文件） | C++17 生态最流行、语法类 Python 字典、结构体宏序列化极顺手；未来若 300KB+ 地图分片解析有瓶颈，可仅在该局部换 `yyjson` | — |
-| **YAML** | **`yaml-cpp`** | ROS 2 官方源原生自带，解析 `products/*.yaml` 与 `workflows/*.yaml` 稳定可靠 | — |
-| **线程池** | **`BS::thread_pool`**（单头文件）+ 自封 **`DoneQueue`** | 轻量稳定、零并发坑；强制要求后台任务只收值拷贝/文件路径，结果经 `DoneQueue` 回主线程消费 | 禁止业务层直接暴露裸锁操作主状态 |
-| **HTTP 客户端** | **`cpr`**（封装 `libcurl`） | 写法类 Python `requests`，底层为久经考验的 `libcurl`，适合日志/照片/地图大文件上传下载 | — |
-| **单元测试** | **`GoogleTest (GTest)`** | C++17 与 ROS 2 (`ament_cmake_gtest`) 标配 | — |
+| **JSON** | **`nlohmann/json` (`v3.11.3`)**（单头文件，已拷贝） | C++17 生态最流行、语法类 Python 字典，已剔除 `.git`/测试仅留单头文件（904KB） | — |
+| **YAML** | **`yaml-cpp` (`0.7.0`)**（容器系统库） | ROS 2 官方源原生自带，支持 `products/*.yaml` 继承（带环检测）与 `workflows/*.yaml` 解析 | — |
+| **线程池** | **`BS::thread_pool` (`v4.1.0`)**（单头文件，已拷贝）+ 自封 **`DoneQueue`** | 轻量稳定（60KB）；强制后台任务只收值拷贝/文件路径，结果经 `DoneQueue` 回主线程消费 | 禁止业务层直接暴露裸锁操作主状态 |
+| **HTTP / HTTPS** | **`yhirose/cpp-httplib` (`v0.18.3`)**（单头文件，已拷贝）+ 容器 OpenSSL `3.0.2` | 单头文件 344KB，直接复用容器自带 `libssl-dev` 实现真实 HTTP/HTTPS 客户端，零 `libcurl-dev` 依赖 | — |
+| **原子落盘** | **`AtomicFile`**（自研 ~70 行 POSIX `fsync` + `rename`） | 防止配置或任务断点写盘中途掉电损坏文件 | — |
+| **单元测试** | **`GoogleTest` (`1.11.0` / `ament_cmake_gtest`)** | C++17 与 ROS 2 `colcon test` 标配 | — |
 | **明确暂不引入** | — | — | **不引 MQTT 客户端**（由系统基座 IoT 守护进程承载）；**暂不做 Python CI 校验脚本**（后续单独补齐） |
+
+> 全部拷贝库与容器预装库的精确版本、License、体积与升级规范统一登记在 **[base/third_party/README.md](src/middle_platform/base/third_party/README.md)**。
 
 ---
 

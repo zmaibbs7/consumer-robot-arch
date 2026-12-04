@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cstdint>
-#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
+
+#include <tl/expected.hpp>
 
 namespace cbot::base {
 
@@ -11,10 +13,11 @@ namespace cbot::base {
 enum class ErrorCode : std::uint32_t {
   kOk = 0,
 
-  // 1000-1999: Config & startup errors
+  // 1000-1999: Config & persistence errors
   kConfigNotFound = 1001,
   kConfigParseFailed = 1002,
   kConfigInvalid = 1003,
+  kIoError = 1004,
 
   // 2000-2999: Arbitration & safety errors
   kRejectedByArbitrator = 2001,
@@ -26,73 +29,53 @@ enum class ErrorCode : std::uint32_t {
   kActionFailed = 3002,
   kActionTimeout = 3003,
 
-  // 4000-4999: Hardware & communication errors
+  // 4000-4999: Hardware & network errors
   kTransportUnavailable = 4001,
   kCrcMismatch = 4002,
+  kHttpError = 4003,
 };
 
-inline const char* ErrorCodeName(ErrorCode code) noexcept {
+// Exhaustive switch (enforced by -Wall -Werror) for sparse segmented error codes (>128).
+inline std::string_view ErrorCodeName(ErrorCode code) noexcept {
   switch (code) {
-    case ErrorCode::kOk:                   return "OK";
-    case ErrorCode::kConfigNotFound:       return "CONFIG_NOT_FOUND";
-    case ErrorCode::kConfigParseFailed:    return "CONFIG_PARSE_FAILED";
-    case ErrorCode::kConfigInvalid:        return "CONFIG_INVALID";
-    case ErrorCode::kRejectedByArbitrator: return "REJECTED_BY_ARBITRATOR";
-    case ErrorCode::kVetoedBySafety:       return "VETOED_BY_SAFETY";
-    case ErrorCode::kLeaseExpired:         return "LEASE_EXPIRED";
-    case ErrorCode::kActionNotRegistered:  return "ACTION_NOT_REGISTERED";
-    case ErrorCode::kActionFailed:         return "ACTION_FAILED";
-    case ErrorCode::kActionTimeout:        return "ACTION_TIMEOUT";
-    case ErrorCode::kTransportUnavailable: return "TRANSPORT_UNAVAILABLE";
-    case ErrorCode::kCrcMismatch:          return "CRC_MISMATCH";
+    case ErrorCode::kOk:                   return "kOk";
+    case ErrorCode::kConfigNotFound:       return "kConfigNotFound";
+    case ErrorCode::kConfigParseFailed:    return "kConfigParseFailed";
+    case ErrorCode::kConfigInvalid:        return "kConfigInvalid";
+    case ErrorCode::kIoError:              return "kIoError";
+    case ErrorCode::kRejectedByArbitrator: return "kRejectedByArbitrator";
+    case ErrorCode::kVetoedBySafety:       return "kVetoedBySafety";
+    case ErrorCode::kLeaseExpired:         return "kLeaseExpired";
+    case ErrorCode::kActionNotRegistered:  return "kActionNotRegistered";
+    case ErrorCode::kActionFailed:         return "kActionFailed";
+    case ErrorCode::kActionTimeout:        return "kActionTimeout";
+    case ErrorCode::kTransportUnavailable: return "kTransportUnavailable";
+    case ErrorCode::kCrcMismatch:          return "kCrcMismatch";
+    case ErrorCode::kHttpError:            return "kHttpError";
   }
-  return "UNKNOWN";
+  return "Unknown";
 }
 
-// Lightweight C++17 Result<T> (drop-in ergonomic equivalent of tl::expected / std::expected).
+struct Error {
+  ErrorCode code{ErrorCode::kOk};
+  std::string message;
+};
+
+// Standard C++17 Result<T> backed by tl::expected v1.1.0 (future drop-in for std::expected).
 template <typename T>
-class Result {
- public:
-  static Result Ok(T value) { return Result(std::move(value)); }
-  static Result Err(ErrorCode code, std::string message = "") {
-    return Result(code, std::move(message));
-  }
+using Result = tl::expected<T, Error>;
 
-  bool ok() const noexcept { return code_ == ErrorCode::kOk && value_.has_value(); }
-  explicit operator bool() const noexcept { return ok(); }
+template <typename T>
+inline Result<T> Ok(T value) {
+  return Result<T>(std::move(value));
+}
 
-  const T& value() const { return *value_; }
-  T& value() { return *value_; }
-  ErrorCode code() const noexcept { return code_; }
-  const std::string& message() const noexcept { return message_; }
+inline Result<void> Ok() {
+  return Result<void>();
+}
 
- private:
-  explicit Result(T value) : code_(ErrorCode::kOk), value_(std::move(value)) {}
-  Result(ErrorCode code, std::string message) : code_(code), message_(std::move(message)) {}
-
-  ErrorCode code_;
-  std::optional<T> value_;
-  std::string message_;
-};
-
-template <>
-class Result<void> {
- public:
-  static Result Ok() { return Result(ErrorCode::kOk, ""); }
-  static Result Err(ErrorCode code, std::string message = "") {
-    return Result(code, std::move(message));
-  }
-
-  bool ok() const noexcept { return code_ == ErrorCode::kOk; }
-  explicit operator bool() const noexcept { return ok(); }
-  ErrorCode code() const noexcept { return code_; }
-  const std::string& message() const noexcept { return message_; }
-
- private:
-  Result(ErrorCode code, std::string message) : code_(code), message_(std::move(message)) {}
-
-  ErrorCode code_;
-  std::string message_;
-};
+inline tl::unexpected<Error> Err(ErrorCode code, std::string message = "") {
+  return tl::make_unexpected(Error{code, std::move(message)});
+}
 
 }  // namespace cbot::base

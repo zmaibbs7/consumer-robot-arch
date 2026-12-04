@@ -1,12 +1,11 @@
 #pragma once
 
-#include <condition_variable>
+#include <atomic>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
-#include <queue>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "cbot/base/utils/error_code.hpp"
@@ -19,9 +18,9 @@ struct BackgroundResult {
   std::string detail;
 };
 
-// Fixed-size background worker pool with a thread-safe DoneQueue.
-// Rule: background workers ONLY accept value copies / file paths and NEVER touch main-thread state.
-// Completed results are pushed into DoneQueue and drained by main_ros_thread on the next 20ms tick.
+// Fixed-size background worker pool backed by BS::thread_pool v4.1.0 + thread-safe DoneQueue.
+// Rule: workers ONLY accept value copies / file paths and NEVER touch main-thread state.
+// Completed results are drained by main_ros_thread on the next 20ms tick.
 class BackgroundPool {
  public:
   explicit BackgroundPool(std::size_t worker_count = 2);
@@ -32,18 +31,15 @@ class BackgroundPool {
 
   void Submit(std::string task_tag, std::function<BackgroundResult()> work);
   std::vector<BackgroundResult> DrainCompleted();
+  void WaitAll();
+  std::size_t PendingCount() const noexcept;
 
  private:
-  void WorkerLoop();
-
-  std::vector<std::thread> workers_;
-  std::mutex task_mu_;
-  std::condition_variable task_cv_;
-  std::queue<std::pair<std::string, std::function<BackgroundResult()>>> tasks_;
-  bool stopping_{false};
-
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
   std::mutex done_mu_;
   std::vector<BackgroundResult> done_;
+  std::atomic<std::size_t> pending_{0};
 };
 
 }  // namespace cbot::base

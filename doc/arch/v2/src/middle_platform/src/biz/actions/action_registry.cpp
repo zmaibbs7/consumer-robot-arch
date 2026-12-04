@@ -7,7 +7,7 @@ namespace cbot::biz {
 void RegisterDemoActions(base::SimpleYamlWorkflowRunner& runner, core::BrainEngine& engine) {
   runner.RegisterAction("pre_check", [&engine]() {
     const auto& st = engine.State();
-    CBOT_LOG_INFO("biz.action", "pre_check: soc=" << static_cast<int>(st.battery.soc_pct));
+    CBOT_LOG_INFO("biz.action", "pre_check: soc={}", static_cast<int>(st.battery.soc_pct));
     return (st.battery.soc_pct >= 10) ? base::ActionStatus::kSuccess : base::ActionStatus::kFailure;
   });
 

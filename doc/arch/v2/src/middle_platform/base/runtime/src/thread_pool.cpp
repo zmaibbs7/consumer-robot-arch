@@ -1,39 +1,44 @@
 #include "cbot/base/runtime/thread_pool.hpp"
 
 #include <algorithm>
+#include <exception>
+
+#include <BS/BS_thread_pool.hpp>
 
 namespace cbot::base {
 
-BackgroundPool::BackgroundPool(std::size_t worker_count) {
-  const std::size_t count = std::max<std::size_t>(1, worker_count);
-  workers_.reserve(count);
-  for (std::size_t i = 0; i < count; ++i) {
-    workers_.emplace_back(&BackgroundPool::WorkerLoop, this);
-  }
-}
+struct BackgroundPool::Impl {
+  explicit Impl(std::size_t count) : pool(static_cast<BS::concurrency_t>(count)) {}
+  BS::thread_pool pool;
+};
+
+BackgroundPool::BackgroundPool(std::size_t worker_count)
+    : impl_(std::make_unique<Impl>(std::max<std::size_t>(1, worker_count))) {}
 
 BackgroundPool::~BackgroundPool() {
-  {
-    std::lock_guard<std::mutex> lock(task_mu_);
-    stopping_ = true;
-  }
-  task_cv_.notify_all();
-  for (auto& w : workers_) {
-    if (w.joinable()) {
-      w.join();
-    }
-  }
+  WaitAll();
 }
 
 void BackgroundPool::Submit(std::string task_tag, std::function<BackgroundResult()> work) {
-  {
-    std::lock_guard<std::mutex> lock(task_mu_);
-    if (stopping_) {
-      return;
+  pending_.fetch_add(1, std::memory_order_relaxed);
+  impl_->pool.detach_task([this, tag = std::move(task_tag), fn = std::move(work)]() mutable {
+    BackgroundResult res;
+    try {
+      res = fn ? fn() : BackgroundResult{tag, ErrorCode::kOk, ""};
+    } catch (const std::exception& e) {
+      res = BackgroundResult{tag, ErrorCode::kIoError, e.what()};
+    } catch (...) {
+      res = BackgroundResult{tag, ErrorCode::kIoError, "unknown background exception"};
     }
-    tasks_.emplace(std::move(task_tag), std::move(work));
-  }
-  task_cv_.notify_one();
+    if (res.task_tag.empty()) {
+      res.task_tag = std::move(tag);
+    }
+    {
+      std::lock_guard<std::mutex> lock(done_mu_);
+      done_.push_back(std::move(res));
+    }
+    pending_.fetch_sub(1, std::memory_order_relaxed);
+  });
 }
 
 std::vector<BackgroundResult> BackgroundPool::DrainCompleted() {
@@ -43,27 +48,14 @@ std::vector<BackgroundResult> BackgroundPool::DrainCompleted() {
   return out;
 }
 
-void BackgroundPool::WorkerLoop() {
-  while (true) {
-    std::pair<std::string, std::function<BackgroundResult()>> job;
-    {
-      std::unique_lock<std::mutex> lock(task_mu_);
-      task_cv_.wait(lock, [this]() { return stopping_ || !tasks_.empty(); });
-      if (stopping_ && tasks_.empty()) {
-        return;
-      }
-      job = std::move(tasks_.front());
-      tasks_.pop();
-    }
-
-    BackgroundResult res = job.second ? job.second() : BackgroundResult{job.first, ErrorCode::kOk, ""};
-    if (res.task_tag.empty()) {
-      res.task_tag = job.first;
-    }
-
-    std::lock_guard<std::mutex> lock(done_mu_);
-    done_.push_back(std::move(res));
+void BackgroundPool::WaitAll() {
+  if (impl_) {
+    impl_->pool.wait();
   }
+}
+
+std::size_t BackgroundPool::PendingCount() const noexcept {
+  return pending_.load(std::memory_order_relaxed);
 }
 
 }  // namespace cbot::base
